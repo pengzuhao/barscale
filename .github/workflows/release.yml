@@ -50,7 +50,7 @@ jobs:
           cp "Resources/AppIcon.icns" "${APP_DIR}/Contents/Resources/AppIcon.icns"
           /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${{ steps.version.outputs.version }}" "${APP_DIR}/Contents/Info.plist"
           chmod +x "${APP_DIR}/Contents/MacOS/BarScale"
-          codesign --force --deep --sign - "${APP_DIR}"
+          codesign --force --deep --sign - -r='designated => identifier "com.barscale.app"' "${APP_DIR}"
           codesign --verify --verbose=2 "${APP_DIR}"
 
       - name: Package DMG and ZIP
@@ -67,6 +67,7 @@ jobs:
         with:
           tag_name: ${{ steps.version.outputs.tag }}
           name: BarScale ${{ steps.version.outputs.tag }}
+          make_latest: true
           generate_release_notes: true
           files: |
             dist/BarScale-${{ steps.version.outputs.tag }}.dmg

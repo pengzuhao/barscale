@@ -116,11 +116,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         statusBar.onToggleHiddenRequested = { [weak self] in
-            self?.toggleHiddenSection(viaHover: false)
+            self?.toggleHiddenSection(source: .click)
         }
 
         statusBar.onToggleAlwaysHiddenRequested = { [weak self] in
-            self?.toggleAlwaysHiddenSection()
+            self?.toggleAlwaysHiddenSection(source: .click)
         }
 
         statusBar.onOpenMainWindowRequested = { [weak self] in
@@ -138,7 +138,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         triggerManager.onHoverExpandTriggered = { [weak self] in
-            self?.expandHiddenSection(viaHover: true)
+            self?.expandHiddenSection(source: .hover)
         }
 
         triggerManager.onAutoRehideTriggered = { [weak self] in
@@ -149,42 +149,42 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return }
             switch action {
             case .toggleHidden:
-                self.toggleHiddenSection(viaHover: false)
+                self.toggleHiddenSection(source: .hotkey)
             case .toggleAlwaysHidden:
-                self.toggleAlwaysHiddenSection()
+                self.toggleAlwaysHiddenSection(source: .hotkey)
             case .openMainWindow:
                 self.settingsController.show(tab: .layout)
             }
         }
 
         settingsVM.onToggleHidden = { [weak self] in
-            self?.toggleHiddenSection(viaHover: false)
+            self?.toggleHiddenSection(source: .click)
         }
 
         settingsVM.onToggleAlwaysHidden = { [weak self] in
-            self?.toggleAlwaysHiddenSection()
+            self?.toggleAlwaysHiddenSection(source: .click)
         }
     }
 
-    private func toggleHiddenSection(viaHover: Bool) {
+    private func toggleHiddenSection(source: ExpandSource) {
         if statusBar.isAnyExpanded {
             collapseAll()
         } else {
-            expandHiddenSection(viaHover: viaHover)
+            expandHiddenSection(source: source)
         }
     }
 
-    private func expandHiddenSection(viaHover: Bool) {
+    private func expandHiddenSection(source: ExpandSource) {
         statusBar.setHiddenExpanded(true)
-        triggerManager.notifyExpanded(viaHover: viaHover)
+        triggerManager.notifyExpanded(source: source)
     }
 
-    private func toggleAlwaysHiddenSection() {
+    private func toggleAlwaysHiddenSection(source: ExpandSource) {
         if statusBar.isAlwaysHiddenExpanded {
             collapseAll()
         } else {
             statusBar.setAlwaysHiddenExpanded(true)
-            triggerManager.notifyExpanded(viaHover: false)
+            triggerManager.notifyExpanded(source: source)
         }
     }
 

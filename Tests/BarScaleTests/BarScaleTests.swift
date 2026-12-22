@@ -158,6 +158,49 @@ final class BarScaleTests: XCTestCase {
         )
     }
 
+    @MainActor
+    func testDeduplicateByHostAppMergesMainAndHelperProcesses() {
+        let entries = [
+            MenuBarAppEntry(
+                bundleIdentifier: "com.electron.lark.helper",
+                displayName: "飞书",
+                processName: "Lark Helper",
+                bundlePath: "/Applications/Lark.app",
+                menuBarOrder: 215.5
+            ),
+            MenuBarAppEntry(
+                bundleIdentifier: "com.electron.lark",
+                displayName: "飞书",
+                processName: "飞书",
+                bundlePath: "/Applications/Lark.app",
+                menuBarOrder: 900.0
+            ),
+            MenuBarAppEntry(
+                bundleIdentifier: "com.tencent.xinWeChat",
+                displayName: "微信",
+                processName: "微信",
+                bundlePath: "/Applications/WeChat.app",
+                menuBarOrder: 289.5
+            )
+        ]
+
+        let deduped = MenuBarAppDiscovery.deduplicateByHostApp(entries)
+        XCTAssertEqual(deduped.count, 2)
+        let lark = deduped.first { $0.displayName == "飞书" }
+        XCTAssertNotNil(lark)
+        XCTAssertEqual(lark?.bundleIdentifier, "com.electron.lark.helper")
+        XCTAssertEqual(Set(lark?.managedBundleIdentifiers ?? []), ["com.electron.lark", "com.electron.lark.helper"])
+
+        let suiteName = "com.barscale.tests.merge.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let store = SettingsStore(defaults: defaults)
+        store.setSection(.hidden, for: lark!.managedBundleIdentifiers)
+        XCTAssertEqual(store.section(for: lark!), .hidden)
+        XCTAssertEqual(store.section(for: "com.electron.lark"), .hidden)
+        XCTAssertEqual(store.section(for: "com.electron.lark.helper"), .hidden)
+    }
+
     func testAppIconRendererProducesNonEmptyImage() {
         let icon = AppIconRenderer.renderCGImage(pixelSize: 128)
         XCTAssertNotNil(icon)
@@ -230,7 +273,7 @@ final class BarScaleTests: XCTestCase {
         trigger.onHoverExpandTriggered = {
             expandCount += 1
             statusBar.setHiddenExpanded(true)
-            trigger.notifyExpanded(viaHover: true)
+            trigger.notifyExpanded(source: .hover)
         }
         trigger.onAutoRehideTriggered = {
             collapseCount += 1
@@ -259,9 +302,28 @@ final class BarScaleTests: XCTestCase {
         XCTAssertEqual(collapseCount, 1)
         XCTAssertFalse(statusBar.isHiddenExpanded)
 
+        // Hotkey expansion (including all-3-sections AlwaysHidden) MUST NOT snap shut in 0.45s
+        // even when expandTriggerMode == .hover and cursor is outside the menu bar!
+        store.expandTriggerMode = .hover
+        statusBar.setAlwaysHiddenExpanded(true)
+        trigger.notifyExpanded(source: .hotkey)
+
+        trigger.evaluatePointerPosition(outsidePoint, now: t0.addingTimeInterval(3.0))
+        trigger.evaluatePointerPosition(outsidePoint, now: t0.addingTimeInterval(4.5))
+        XCTAssertEqual(collapseCount, 1, "Hotkey expand must stay open while cursor has never entered menu bar")
+        XCTAssertTrue(statusBar.isAlwaysHiddenExpanded)
+
+        // Once cursor moves UP into menu bar and then leaves, it smoothly collapses after hoverLeaveHideDelaySeconds
+        trigger.evaluatePointerPosition(stripPoint, now: t0.addingTimeInterval(5.0))
+        XCTAssertEqual(collapseCount, 1)
+        trigger.evaluatePointerPosition(outsidePoint, now: t0.addingTimeInterval(5.2))
+        trigger.evaluatePointerPosition(outsidePoint, now: t0.addingTimeInterval(5.8))
+        XCTAssertEqual(collapseCount, 2)
+        XCTAssertFalse(statusBar.isAnyExpanded)
+
         store.expandTriggerMode = .click
-        trigger.evaluatePointerPosition(toggleCenter, now: t0.addingTimeInterval(3.0))
-        trigger.evaluatePointerPosition(toggleCenter, now: t0.addingTimeInterval(3.5))
+        trigger.evaluatePointerPosition(toggleCenter, now: t0.addingTimeInterval(6.5))
+        trigger.evaluatePointerPosition(toggleCenter, now: t0.addingTimeInterval(7.0))
         XCTAssertEqual(expandCount, 1)
     }
 }

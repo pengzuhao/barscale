@@ -137,8 +137,9 @@ public final class MenuBarAppDiscovery: ObservableObject {
             }
         }
 
-        // 按菜单栏从右到左的顺序排列（order 越小越靠近时钟右侧）
-        let sorted = discovered.values.sorted { lhs, rhs in
+        // 按菜单栏从右到左合并同宿主 .app（例如 Lark + Lark Helper → 仅显示 1 条「飞书」，并同时管理两个 Bundle ID）
+        let merged = Self.deduplicateByHostApp(Array(discovered.values))
+        let sorted = merged.sorted { lhs, rhs in
             if abs(lhs.menuBarOrder - rhs.menuBarOrder) > 0.5 {
                 return lhs.menuBarOrder < rhs.menuBarOrder
             }
@@ -148,6 +149,34 @@ public final class MenuBarAppDiscovery: ObservableObject {
         apps = sorted
         lastScanTime = Date()
         onAppsChanged?(sorted)
+    }
+
+    /// 合并共享同一宿主 `.app` 路径的进程条目（保留菜单栏坐标更精确者为主 ID，同时纳管全部关联 Bundle ID）
+    nonisolated public static func deduplicateByHostApp(_ entries: [MenuBarAppEntry]) -> [MenuBarAppEntry] {
+        var byGroupKey: [String: [MenuBarAppEntry]] = [:]
+        for entry in entries {
+            let key: String
+            if !entry.isSystemItem, let path = entry.bundlePath, path.hasSuffix(".app") {
+                key = "app:\(path)"
+            } else {
+                key = "bid:\(entry.bundleIdentifier)"
+            }
+            byGroupKey[key, default: []].append(entry)
+        }
+
+        return byGroupKey.values.compactMap { group in
+            guard let primary = group.min(by: { $0.menuBarOrder < $1.menuBarOrder }) else { return nil }
+            let allBundles = Array(Set(group.flatMap(\.managedBundleIdentifiers))).sorted()
+            return MenuBarAppEntry(
+                bundleIdentifier: primary.bundleIdentifier,
+                managedBundleIdentifiers: allBundles,
+                displayName: primary.displayName,
+                processName: primary.processName,
+                bundlePath: primary.bundlePath,
+                menuBarOrder: primary.menuBarOrder,
+                isSystemItem: primary.isSystemItem
+            )
+        }
     }
 
     private func observeWorkspaceApps() {

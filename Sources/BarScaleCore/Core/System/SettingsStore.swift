@@ -121,12 +121,29 @@ public final class SettingsStore: ObservableObject {
         sectionAssignments[bundleIdentifier] ?? .alwaysVisible
     }
 
-    public func setSection(_ section: MenuBarSection, for bundleIdentifier: String) {
-        if section == .alwaysVisible {
-            sectionAssignments.removeValue(forKey: bundleIdentifier)
-        } else {
-            sectionAssignments[bundleIdentifier] = section
+    public func section(for entry: MenuBarAppEntry) -> MenuBarSection {
+        for bid in entry.managedBundleIdentifiers {
+            if let assigned = sectionAssignments[bid] {
+                return assigned
+            }
         }
+        return .alwaysVisible
+    }
+
+    public func setSection(_ section: MenuBarSection, for bundleIdentifier: String) {
+        setSection(section, for: [bundleIdentifier])
+    }
+
+    public func setSection(_ section: MenuBarSection, for bundleIdentifiers: [String]) {
+        var updated = sectionAssignments
+        for bid in bundleIdentifiers {
+            if section == .alwaysVisible {
+                updated.removeValue(forKey: bid)
+            } else {
+                updated[bid] = section
+            }
+        }
+        sectionAssignments = updated
     }
 
     public func bundleIdentifiers(in section: MenuBarSection) -> Set<String> {

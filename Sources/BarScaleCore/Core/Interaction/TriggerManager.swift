@@ -2,10 +2,17 @@ import AppKit
 import Combine
 import Foundation
 
+/// 菜单栏展开的触发来源，用于区分悬停预览与显式切换（点击/快捷键）的收起生命周期
+public enum ExpandSource: Equatable, Sendable {
+    case hover
+    case click
+    case hotkey
+}
+
 /// 多屏悬停（Hover）与自动收起管理器：
-/// - 结合全局/本地 `mouseMoved` 监听器与轻量 `NSEvent.mouseLocation` 保底检测（80ms，仅启用悬停时运行）
-/// - 主屏、副屏及后台状态下均精准响应悬停展开与移出自动收起
-/// - 用户点击展开后的图标下拉菜单时自动暂停移出收起，避免误关菜单
+/// - 悬停展开（`.hover`）：光标离开顶部菜单栏后按 `hoverLeaveHideDelaySeconds` 平滑收起（点击图标下拉菜单时暂停）
+/// - 快捷键/点击展开（`.hotkey` / `.click`）：即使当前处于纯 Hover 模式，也绝不因光标不在菜单栏而 0.45s 闪关；
+///   保持展示直至再次按快捷键 / 点外部 / 切应用 / Esc / 空闲超时（若在 Hover 模式下光标实际移上过菜单栏后再移离，则平滑收起）
 @MainActor
 public final class TriggerManager {
     private let settings: SettingsStore
@@ -24,7 +31,8 @@ public final class TriggerManager {
     private var hoverEnterStartTime: Date?
     private var hoverLeaveStartTime: Date?
     private var rehideTimer: Timer?
-    private var expandedViaHover: Bool = false
+    private var currentExpandSource: ExpandSource?
+    private var cursorVisitedMenuBarSinceExpand: Bool = false
     private var clickedInsideMenuBarSinceExpand: Bool = false
     private var cancellables: Set<AnyCancellable> = []
 
@@ -49,8 +57,9 @@ public final class TriggerManager {
         }
     }
 
-    public func notifyExpanded(viaHover: Bool = false) {
-        expandedViaHover = viaHover
+    public func notifyExpanded(source: ExpandSource) {
+        currentExpandSource = source
+        cursorVisitedMenuBarSinceExpand = (source == .hover)
         clickedInsideMenuBarSinceExpand = false
         hoverEnterStartTime = nil
         hoverLeaveStartTime = nil
@@ -59,7 +68,8 @@ public final class TriggerManager {
     }
 
     public func notifyCollapsed() {
-        expandedViaHover = false
+        currentExpandSource = nil
+        cursorVisitedMenuBarSinceExpand = false
         clickedInsideMenuBarSinceExpand = false
         hoverEnterStartTime = nil
         hoverLeaveStartTime = nil
@@ -131,7 +141,7 @@ public final class TriggerManager {
     }
 
     private func updateHoverWatcherLifecycle() {
-        let needsHoverTracking = settings.expandTriggerMode.supportsHover || expandedViaHover
+        let needsHoverTracking = settings.expandTriggerMode.supportsHover || currentExpandSource == .hover
         if needsHoverTracking {
             if hoverPollTimer == nil {
                 let timer = Timer(timeInterval: 0.08, repeats: true) { [weak self] _ in
@@ -183,24 +193,39 @@ public final class TriggerManager {
                 hoverEnterStartTime = nil
             }
         } else {
-            let shouldAutoCollapseOnLeave = (expandedViaHover || settings.expandTriggerMode == .hover)
-                && !clickedInsideMenuBarSinceExpand
-            guard shouldAutoCollapseOnLeave else {
+            let inMenuBar = sb.isCursorInAnyMenuBarStrip(mouseLoc)
+            if inMenuBar {
+                cursorVisitedMenuBarSinceExpand = true
                 hoverLeaveStartTime = nil
                 return
             }
 
-            if sb.isCursorInAnyMenuBarStrip(mouseLoc) {
+            // 仅在以下场景执行移出菜单栏自动收起：
+            // 1) 本次是 Hover 触发展开；或
+            // 2) 当前为纯 Hover 模式且用户已实际把光标移上菜单栏看过后再移离
+            // 快捷键/点击展开且光标未上过菜单栏时，绝不因鼠标原本在屏幕中间就闪关！
+            let allowHoverLeaveCollapse: Bool
+            switch currentExpandSource {
+            case .hover:
+                allowHoverLeaveCollapse = true
+            case .hotkey, .click:
+                allowHoverLeaveCollapse = (settings.expandTriggerMode == .hover) && cursorVisitedMenuBarSinceExpand
+            case nil:
+                allowHoverLeaveCollapse = false
+            }
+
+            guard allowHoverLeaveCollapse && !clickedInsideMenuBarSinceExpand else {
                 hoverLeaveStartTime = nil
-            } else {
-                if let leftSince = hoverLeaveStartTime {
-                    if now.timeIntervalSince(leftSince) >= max(0.15, settings.hoverLeaveHideDelaySeconds) {
-                        hoverLeaveStartTime = nil
-                        onAutoRehideTriggered?()
-                    }
-                } else {
-                    hoverLeaveStartTime = now
+                return
+            }
+
+            if let leftSince = hoverLeaveStartTime {
+                if now.timeIntervalSince(leftSince) >= max(0.15, settings.hoverLeaveHideDelaySeconds) {
+                    hoverLeaveStartTime = nil
+                    onAutoRehideTriggered?()
                 }
+            } else {
+                hoverLeaveStartTime = now
             }
         }
     }
@@ -211,6 +236,7 @@ public final class TriggerManager {
         let mouseLoc = NSEvent.mouseLocation
         if sb.isCursorInAnyMenuBarStrip(mouseLoc) {
             // 用户正在点击某个折叠区图标的下拉菜单，暂停移出即收起
+            cursorVisitedMenuBarSinceExpand = true
             clickedInsideMenuBarSinceExpand = true
             hoverLeaveStartTime = nil
             scheduleAutoRehideIfNeeded()

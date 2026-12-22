@@ -33,9 +33,10 @@ public enum MenuBarSection: String, CaseIterable, Codable, Sendable, Identifiabl
     }
 }
 
-/// 扫描到的运行中菜单栏应用条目
+/// 扫描到的运行中菜单栏应用条目（同宿主 .app 下的主进程与 Helper 进程自动合并为一条）
 public struct MenuBarAppEntry: Identifiable, Equatable, Hashable, Sendable {
     public let bundleIdentifier: String
+    public let managedBundleIdentifiers: [String]
     public let displayName: String
     public let processName: String
     public let bundlePath: String?
@@ -46,6 +47,7 @@ public struct MenuBarAppEntry: Identifiable, Equatable, Hashable, Sendable {
 
     public init(
         bundleIdentifier: String,
+        managedBundleIdentifiers: [String]? = nil,
         displayName: String,
         processName: String,
         bundlePath: String?,
@@ -53,6 +55,8 @@ public struct MenuBarAppEntry: Identifiable, Equatable, Hashable, Sendable {
         isSystemItem: Bool = false
     ) {
         self.bundleIdentifier = bundleIdentifier
+        let merged = managedBundleIdentifiers ?? [bundleIdentifier]
+        self.managedBundleIdentifiers = merged.contains(bundleIdentifier) ? merged : [bundleIdentifier] + merged
         self.displayName = displayName
         self.processName = processName
         self.bundlePath = bundlePath

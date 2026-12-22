@@ -195,7 +195,7 @@ private struct LayoutBoardTab: View {
     }
 
     private func apps(in section: MenuBarSection) -> [MenuBarAppEntry] {
-        filteredApps.filter { settings.section(for: $0.bundleIdentifier) == section }
+        filteredApps.filter { settings.section(for: $0) == section }
     }
 
     var body: some View {
@@ -328,9 +328,13 @@ private struct LayoutBoardTab: View {
     }
 
     private func moveApp(bundleID: String, to target: MenuBarSection) {
-        let name = discovery.apps.first(where: { $0.bundleIdentifier == bundleID })?.displayName ?? bundleID
-        settings.setSection(target, for: bundleID)
-        statusBanner = "已将「\(name)」移至\(target.displayName)（顶部菜单栏已实时同步）。"
+        if let entry = discovery.apps.first(where: { $0.bundleIdentifier == bundleID || $0.managedBundleIdentifiers.contains(bundleID) }) {
+            settings.setSection(target, for: entry.managedBundleIdentifiers)
+            statusBanner = "已将「\(entry.displayName)」移至\(target.displayName)（顶部菜单栏已实时同步）。"
+        } else {
+            settings.setSection(target, for: bundleID)
+            statusBanner = "已将「\(bundleID)」移至\(target.displayName)（顶部菜单栏已实时同步）。"
+        }
     }
 }
 
@@ -350,12 +354,8 @@ private struct SectionDropBoard: View {
         }
     }
 
-    private let columns = [
-        GridItem(.adaptive(minimum: 225, maximum: 320), spacing: 10)
-    ]
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Circle()
                     .fill(accentTint)
@@ -372,19 +372,19 @@ private struct SectionDropBoard: View {
             }
 
             if entries.isEmpty {
-                Text("拖拽任意应用卡片到此处，或点击卡片上的「\(section.shortLabel)」按钮")
+                Text("拖拽任意应用行到此处，或点击右侧「\(section.shortLabel)」按钮")
                     .font(.caption)
                     .foregroundStyle(.tertiary)
-                    .frame(maxWidth: .infinity, minHeight: 42)
+                    .frame(maxWidth: .infinity, minHeight: 40)
                     .background(
                         RoundedRectangle(cornerRadius: 8)
                             .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
                             .foregroundStyle(isTargeted ? accentTint : Color.secondary.opacity(0.25))
                     )
             } else {
-                LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
+                LazyVStack(spacing: 4) {
                     ForEach(entries) { entry in
-                        AppItemCard(
+                        AppItemRow(
                             entry: entry,
                             currentSection: section,
                             icon: discovery.icon(for: entry),
@@ -415,14 +415,18 @@ private struct SectionDropBoard: View {
     }
 }
 
-private struct AppItemCard: View {
+private struct AppItemRow: View {
     let entry: MenuBarAppEntry
     let currentSection: MenuBarSection
     let icon: NSImage
     let onSelectSection: (MenuBarSection) -> Void
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 10) {
+            Image(systemName: "line.3.horizontal")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.tertiary)
+
             Image(nsImage: icon)
                 .resizable()
                 .interpolation(.high)
@@ -430,14 +434,18 @@ private struct AppItemCard: View {
                 .clipShape(RoundedRectangle(cornerRadius: 5))
 
             Text(entry.displayName)
-                .font(.system(size: 12, weight: .medium))
+                .font(.system(size: 13, weight: .medium))
+                .fixedSize(horizontal: true, vertical: false)
+
+            Text(entry.bundleIdentifier)
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(.tertiary)
                 .lineLimit(1)
-                .truncationMode(.tail)
-                .help("\(entry.displayName)\n\(entry.bundleIdentifier)")
+                .truncationMode(.middle)
 
-            Spacer(minLength: 4)
+            Spacer(minLength: 12)
 
-            HStack(spacing: 2) {
+            HStack(spacing: 3) {
                 ForEach(MenuBarSection.allCases) { sec in
                     let selected = sec == currentSection
                     Button(sec.shortLabel) {
@@ -446,10 +454,10 @@ private struct AppItemCard: View {
                         }
                     }
                     .buttonStyle(.plain)
-                    .font(.system(size: 10.5, weight: selected ? .semibold : .regular))
+                    .font(.system(size: 11, weight: selected ? .semibold : .regular))
                     .foregroundStyle(selected ? Color.white : Color.secondary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 3)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
                     .background(
                         RoundedRectangle(cornerRadius: 5)
                             .fill(selected ? Color.accentColor : Color.primary.opacity(0.06))
@@ -457,10 +465,10 @@ private struct AppItemCard: View {
                 }
             }
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 7)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.secondary.opacity(0.16), lineWidth: 1))
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 7).fill(Color(nsColor: .controlBackgroundColor)))
+        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.secondary.opacity(0.14), lineWidth: 1))
         .draggable(entry.bundleIdentifier)
     }
 }
@@ -678,15 +686,25 @@ private struct PermissionsSettingsTab: View {
 
     var body: some View {
         Form {
+            if permissions.isNativeEngineSupported && permissions.isFullDiskAccessGranted {
+                Section {
+                    HStack(spacing: 10) {
+                        Image(systemName: "checkmark.seal.fill")
+                            .font(.title3)
+                            .foregroundStyle(.green)
+                        Text("核心权限已就绪：已具备系统原生显隐引擎与菜单栏全量应用识别能力，可直接使用全部核心功能。")
+                            .font(.caption)
+                    }
+                }
+            }
+
             Section("系统原生显隐引擎") {
                 PermissionRow(
                     title: "macOS 27 原生 MenuBarAgent 显隐引擎",
                     description: permissions.isNativeEngineSupported
                         ? "已就绪：直接由系统原生隐藏与重排菜单栏图标，零空白缝隙、零遮挡应用菜单，退出应用自动恢复全部图标。"
                         : "当前系统未提供 MenuBarClientCore 框架（需 macOS 27+）。",
-                    granted: permissions.isNativeEngineSupported,
-                    grantedLabel: "已就绪",
-                    deniedLabel: "不可用",
+                    status: permissions.isNativeEngineSupported ? .granted("已就绪") : .warning("不可用"),
                     primaryActionTitle: nil,
                     primaryAction: nil,
                     secondaryActionTitle: nil,
@@ -694,15 +712,42 @@ private struct PermissionsSettingsTab: View {
                 )
             }
 
-            Section("系统隐私权限（用于扫描菜单栏图标）") {
+            Section("核心权限（推荐）") {
                 PermissionRow(
-                    title: "完全磁盘访问权限（推荐）",
+                    title: "完全磁盘访问权限",
                     description: "用于读取 macOS 系统菜单栏注册表（com.apple.MenuBar.plist 与 ControlCenter），精准识别全部运行中菜单栏应用与真实排序。",
-                    granted: permissions.isFullDiskAccessGranted,
-                    grantedLabel: "已授权",
-                    deniedLabel: "未授权",
-                    primaryActionTitle: "前往系统设置",
-                    primaryAction: { permissions.openFullDiskAccessSettings() },
+                    status: permissions.isFullDiskAccessGranted ? .granted("已授权") : .warning("未授权"),
+                    primaryActionTitle: permissions.isFullDiskAccessGranted ? "前往系统设置" : "清除旧缓存并前往设置",
+                    primaryAction: {
+                        if permissions.isFullDiskAccessGranted {
+                            permissions.openFullDiskAccessSettings()
+                        } else {
+                            permissions.resetAndOpenFullDiskAccessSettings()
+                        }
+                    },
+                    secondaryActionTitle: "重新检测",
+                    secondaryAction: {
+                        permissions.refresh()
+                        discovery.scanNow()
+                    }
+                )
+            }
+
+            Section("可选增强权限") {
+                PermissionRow(
+                    title: permissions.accessibilityPaneDisplayName,
+                    description: "用于通过 AXExtrasMenuBar 实时补充扫描尚未写入系统注册表的新启动应用。已开启「完全磁盘访问权限」时本项为可选，不影响折叠与 Hover。",
+                    status: permissions.isAccessibilityGranted
+                        ? .granted("已授权")
+                        : (permissions.isFullDiskAccessGranted ? .optional("未开启（可选）") : .warning("未授权")),
+                    primaryActionTitle: permissions.isAccessibilityGranted ? "打开系统设置" : "清除旧缓存并授权",
+                    primaryAction: {
+                        if permissions.isAccessibilityGranted {
+                            permissions.openAccessibilitySettings()
+                        } else {
+                            permissions.resetAndRequestAccessibilityAuthorization()
+                        }
+                    },
                     secondaryActionTitle: "重新检测",
                     secondaryAction: {
                         permissions.refresh()
@@ -710,21 +755,15 @@ private struct PermissionsSettingsTab: View {
                     }
                 )
 
-                PermissionRow(
-                    title: permissions.accessibilityPaneDisplayName,
-                    description: "用于通过 AXExtrasMenuBar 实时扫描当前菜单栏附加项，补充识别尚未写入系统注册表的新启动应用。",
-                    granted: permissions.isAccessibilityGranted,
-                    grantedLabel: "已授权",
-                    deniedLabel: "未授权",
-                    primaryActionTitle: "请求授权",
-                    primaryAction: { permissions.requestAccessibilityAuthorization() },
-                    secondaryActionTitle: "打开系统设置",
-                    secondaryAction: { permissions.openAccessibilitySettings() }
-                )
+                if let msg = permissions.lastActionMessage {
+                    Text(msg)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
 
             Section("说明") {
-                Text("在 macOS 27 上重新编译或覆盖安装未公证的本地版本后，若系统设置里的开关显示为开启但状态未通过，将该开关先关闭再重新打开即可立即生效。")
+                Text("新版已使用固定 Bundle ID 签名策略（designated => identifier \"com.barscale.app\"），后续升级不再因二进制哈希变化导致旧授权失效；若此前旧版曾残留失效记录，点击上方「清除旧缓存并授权」即可一键重置并重新生效。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -733,12 +772,38 @@ private struct PermissionsSettingsTab: View {
     }
 }
 
+private enum PermissionBadgeStatus {
+    case granted(String)
+    case optional(String)
+    case warning(String)
+
+    var label: String {
+        switch self {
+        case .granted(let s), .optional(let s), .warning(let s): return s
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .granted: return .green
+        case .optional: return .secondary
+        case .warning: return .orange
+        }
+    }
+
+    var iconName: String {
+        switch self {
+        case .granted: return "checkmark.circle.fill"
+        case .optional: return "info.circle.fill"
+        case .warning: return "exclamationmark.circle.fill"
+        }
+    }
+}
+
 private struct PermissionRow: View {
     let title: String
     let description: String
-    let granted: Bool
-    let grantedLabel: String
-    let deniedLabel: String
+    let status: PermissionBadgeStatus
     let primaryActionTitle: String?
     let primaryAction: (() -> Void)?
     let secondaryActionTitle: String?
@@ -746,21 +811,21 @@ private struct PermissionRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            Image(systemName: granted ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+            Image(systemName: status.iconName)
                 .font(.title3)
-                .foregroundStyle(granted ? .green : .orange)
+                .foregroundStyle(status.color)
                 .padding(.top, 2)
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
                     Text(title)
                         .font(.system(size: 13, weight: .semibold))
-                    Text(granted ? grantedLabel : deniedLabel)
+                    Text(status.label)
                         .font(.caption2.weight(.semibold))
-                        .foregroundStyle(granted ? .green : .orange)
+                        .foregroundStyle(status.color)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
-                        .background(Capsule().fill((granted ? Color.green : Color.orange).opacity(0.14)))
+                        .background(Capsule().fill(status.color.opacity(0.14)))
                 }
 
                 Text(description)

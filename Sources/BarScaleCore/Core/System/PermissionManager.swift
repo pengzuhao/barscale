@@ -4,9 +4,9 @@ import Combine
 import Foundation
 
 /// 统一管理系统授权状态与引导：
-/// - 辅助功能 / 设备控制和数据访问（Accessibility）：用于实时通过 AXExtrasMenuBar 扫描所有运行中菜单栏图标
-/// - 完全磁盘访问权限（Full Disk Access）：用于读取 macOS 27 `com.apple.MenuBar.plist` 与 `group.com.apple.controlcenter.plist`
-/// - macOS 27 原生菜单栏引擎可用性检测
+/// - 完全磁盘访问权限（核心推荐）：读取 macOS 27 `com.apple.MenuBar.plist` 与 `group.com.apple.controlcenter.plist`
+/// - 辅助功能 / 设备控制和数据访问（可选增强）：通过 AXExtrasMenuBar 实时补充扫描尚未写入系统注册表的新启动应用
+/// - 内置 `tccutil reset Accessibility` 一键清理旧版本残余 CDHash 授权记录，根治「开关已开但检测未通过」
 @MainActor
 public final class PermissionManager: ObservableObject {
     public static let shared = PermissionManager()
@@ -14,12 +14,13 @@ public final class PermissionManager: ObservableObject {
     @Published public private(set) var isAccessibilityGranted: Bool = false
     @Published public private(set) var isFullDiskAccessGranted: Bool = false
     @Published public private(set) var isNativeEngineSupported: Bool = false
+    @Published public private(set) var lastActionMessage: String?
 
     private var pollTimer: Timer?
 
-    /// 至少已具备一项菜单栏扫描来源（辅助功能或完全磁盘访问）
+    /// 至少已具备一项菜单栏扫描来源（完全磁盘访问权限即可独立完成全部核心功能）
     public var hasDiscoveryPermission: Bool {
-        isAccessibilityGranted || isFullDiskAccessGranted
+        isFullDiskAccessGranted || isAccessibilityGranted
     }
 
     /// macOS 27 将「辅助功能」高权限项纳入「设备控制和数据访问」，文案按系统版本精准匹配
@@ -72,6 +73,43 @@ public final class PermissionManager: ObservableObject {
         refresh()
     }
 
+    /// 彻底清除旧版本残余的 TCC 辅助功能缓存（cdhash 不匹配根源），再重新拉起授权弹窗
+    public func resetAndRequestAccessibilityAuthorization() {
+        let bundleID = Bundle.main.bundleIdentifier ?? "com.barscale.app"
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+        process.arguments = ["reset", "Accessibility", bundleID]
+        do {
+            try process.run()
+            process.waitUntilExit()
+            lastActionMessage = process.terminationStatus == 0
+                ? "已清除旧版授权缓存，请在系统设置中重新打开 BarScale 开关。"
+                : "清除旧授权返回状态 \(process.terminationStatus)，请手动在系统设置中删除并重新添加 BarScale。"
+        } catch {
+            lastActionMessage = "执行 tccutil 失败：\(error.localizedDescription)"
+        }
+        requestAccessibilityAuthorization()
+    }
+
+    /// 彻底清除旧版本残余的完全磁盘访问权限 TCC 缓存，再打开系统设置重新开启
+    public func resetAndOpenFullDiskAccessSettings() {
+        let bundleID = Bundle.main.bundleIdentifier ?? "com.barscale.app"
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+        process.arguments = ["reset", "SystemPolicyAllFiles", bundleID]
+        do {
+            try process.run()
+            process.waitUntilExit()
+            lastActionMessage = process.terminationStatus == 0
+                ? "已清除旧版完全磁盘访问缓存，请在系统设置中重新添加或打开 BarScale（本次采用固定 Bundle ID 签名，后续升级不再失效）。"
+                : "清除返回状态 \(process.terminationStatus)，请在「完全磁盘访问权限」列表中选中 BarScale 点「-」删除后重新添加。"
+        } catch {
+            lastActionMessage = "执行 tccutil 失败：\(error.localizedDescription)"
+        }
+        openFullDiskAccessSettings()
+        refresh()
+    }
+
     public func openAccessibilitySettings() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
             NSWorkspace.shared.open(url)
@@ -84,7 +122,7 @@ public final class PermissionManager: ObservableObject {
         }
     }
 
-    /// 探测能否读取 macOS 27 菜单栏容器配置（或 Safari/TCC 受保护路径）以判断完全磁盘访问权限
+    /// 探测能否读取 macOS 27 菜单栏容器配置以判断完全磁盘访问权限
     nonisolated public static func checkFullDiskAccess() -> Bool {
         let home = NSHomeDirectory()
         let candidates = [
