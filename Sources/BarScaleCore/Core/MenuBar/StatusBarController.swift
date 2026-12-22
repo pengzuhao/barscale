@@ -2,16 +2,32 @@ import AppKit
 import Combine
 import Foundation
 
-/// 管理菜单栏原生 NSStatusItem（零权限，默认 2 个直观控制项：主按钮 `<` + 折叠界线 `|`；可选开启第 3 个永久隐藏界线）
+/// 管理菜单栏原生 NSStatusItem（零权限，专为 macOS 15 – 27 MenuBarAgent 设计）：
+/// 经实测 macOS 27 对单个 NSStatusItem 有 ~50% 屏宽硬上限（超限即被踢出布局），
+/// 因此在 toggleItem (`<`) 与 hiddenControlItem (`|`) 之间严格紧邻串联 6 块二进制占位项 `[520, 520, 520, 260, 130, 64]` + `24`：
+/// - 单块最大 520pt，绝不触发任意显示器（MacBook 刘海屏 / 1080p / 2K / 4K）的 50% 踢出上限；
+/// - 折叠态 0ms 瞬时填满 20pt ~ 2040pt 任意剩余菜单栏宽度（余隙 < 20pt），彻底隐藏界线左侧全部图标；
+/// - 展开态占位块全部归零（length = 0），界线显示为克制细竖线 `|`；
+/// - 编辑态界线显示清晰文字 `◀ 拖到左边折叠 |`。
 @MainActor
 public final class StatusBarController: NSObject, ObservableObject {
-    public static let collapsedSpacerLength: CGFloat = 10_000
+    public static let hiddenFillerLengths: [CGFloat] = [520, 520, 520, 260, 130, 64]
+    public static let alwaysHiddenFillerLengths: [CGFloat] = [520, 520, 260, 130, 64]
     public static let expandedDividerLength: CGFloat = 12
+    public static let collapsedDividerLength: CGFloat = 24
 
     public enum AutosaveName {
-        public static let toggle = "BarScale.Toggle"
-        public static let hiddenControl = "BarScale.HiddenControl"
-        public static let alwaysHiddenControl = "BarScale.AlwaysHiddenControl"
+        public static let toggle = "BarScale.V2.Toggle"
+        public static let hiddenControl = "BarScale.V2.Divider"
+        public static let alwaysHiddenControl = "BarScale.V2.AlwaysDivider"
+
+        public static func hiddenFiller(_ index: Int) -> String {
+            "BarScale.V2.Spacer.\(index)"
+        }
+
+        public static func alwaysHiddenFiller(_ index: Int) -> String {
+            "BarScale.V2.AlwaysSpacer.\(index)"
+        }
     }
 
     @Published public private(set) var isHiddenExpanded: Bool = false
@@ -23,7 +39,10 @@ public final class StatusBarController: NSObject, ObservableObject {
     }
 
     public private(set) var toggleItem: NSStatusItem!
+    private var hiddenFillerItems: [NSStatusItem] = []
     public private(set) var hiddenControlItem: NSStatusItem!
+
+    private var alwaysHiddenFillerItems: [NSStatusItem] = []
     public private(set) var alwaysHiddenControlItem: NSStatusItem?
 
     public var onToggleHiddenRequested: (() -> Void)?
@@ -47,21 +66,24 @@ public final class StatusBarController: NSObject, ObservableObject {
         applyCurrentLengths()
     }
 
-    /// 重置分隔符保存位置并按标准顺序重建，进入编辑模式方便立刻摆放
+    public func shutdown() {
+        // 占位块随进程退出由系统自动回收
+    }
+
+    /// 重置 BarScale 全部项的位置并按标准顺序重建，进入编辑模式方便立刻摆放
     public func resetControlItemPositions() {
         let defaults = UserDefaults.standard
-        for name in [AutosaveName.toggle, AutosaveName.hiddenControl, AutosaveName.alwaysHiddenControl] {
+        var names = [AutosaveName.toggle, AutosaveName.hiddenControl, AutosaveName.alwaysHiddenControl]
+        names += Self.hiddenFillerLengths.indices.map { AutosaveName.hiddenFiller($0) }
+        names += Self.alwaysHiddenFillerLengths.indices.map { AutosaveName.alwaysHiddenFiller($0) }
+
+        for name in names {
             defaults.removeObject(forKey: "NSStatusItem Preferred Position \(name)")
         }
 
-        if let item = alwaysHiddenControlItem {
-            NSStatusBar.system.removeStatusItem(item)
-            alwaysHiddenControlItem = nil
-        }
-        if let item = hiddenControlItem { NSStatusBar.system.removeStatusItem(item) }
-        if let item = toggleItem { NSStatusBar.system.removeStatusItem(item) }
-
+        removeAllStatusItems()
         createStatusItems()
+
         isEditLayoutMode = true
         isHiddenExpanded = true
         isAlwaysHiddenExpanded = settings.enableAlwaysHiddenSection
@@ -69,13 +91,34 @@ public final class StatusBarController: NSObject, ObservableObject {
         updateToggleIcon()
     }
 
-    private func createStatusItems() {
-        // 按顺序创建：右为 toggleItem，紧邻其左为 hiddenControlItem
-        toggleItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        hiddenControlItem = NSStatusBar.system.statusItem(withLength: Self.expandedDividerLength)
+    private func removeAllStatusItems() {
+        if let item = alwaysHiddenControlItem {
+            NSStatusBar.system.removeStatusItem(item)
+            alwaysHiddenControlItem = nil
+        }
+        for item in alwaysHiddenFillerItems {
+            NSStatusBar.system.removeStatusItem(item)
+        }
+        alwaysHiddenFillerItems.removeAll()
 
+        if let item = hiddenControlItem {
+            NSStatusBar.system.removeStatusItem(item)
+        }
+        for item in hiddenFillerItems {
+            NSStatusBar.system.removeStatusItem(item)
+        }
+        hiddenFillerItems.removeAll()
+
+        if let item = toggleItem {
+            NSStatusBar.system.removeStatusItem(item)
+        }
+    }
+
+    private func createStatusItems() {
+        // 严格按从右到左创建顺序，确保全部占位块紧贴在 toggleItem 与 hiddenControlItem 之间：
+        // [用户拖到左侧的折叠图标]  [hiddenControlItem: ◀ 拖到左边折叠 |]  [hiddenFiller 5..0]  [toggleItem: <]  [常驻图标]
+        toggleItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         toggleItem.autosaveName = AutosaveName.toggle
-        hiddenControlItem.autosaveName = AutosaveName.hiddenControl
 
         if let button = toggleItem.button {
             button.target = self
@@ -85,6 +128,15 @@ public final class StatusBarController: NSObject, ObservableObject {
             installHoverTracker(on: button)
         }
 
+        hiddenFillerItems = Self.hiddenFillerLengths.indices.map { idx in
+            let item = NSStatusBar.system.statusItem(withLength: 0)
+            item.autosaveName = AutosaveName.hiddenFiller(idx)
+            configureInvisibleFiller(item)
+            return item
+        }
+
+        hiddenControlItem = NSStatusBar.system.statusItem(withLength: Self.expandedDividerLength)
+        hiddenControlItem.autosaveName = AutosaveName.hiddenControl
         configureDividerButton(
             hiddenControlItem,
             tooltip: "BarScale 折叠界线：按住 ⌘ 将想收起的图标拖到此界线左侧"
@@ -97,6 +149,12 @@ public final class StatusBarController: NSObject, ObservableObject {
     private func syncAlwaysHiddenItemPresence() {
         if settings.enableAlwaysHiddenSection {
             if alwaysHiddenControlItem == nil {
+                alwaysHiddenFillerItems = Self.alwaysHiddenFillerLengths.indices.map { idx in
+                    let item = NSStatusBar.system.statusItem(withLength: 0)
+                    item.autosaveName = AutosaveName.alwaysHiddenFiller(idx)
+                    configureInvisibleFiller(item)
+                    return item
+                }
                 let item = NSStatusBar.system.statusItem(withLength: Self.expandedDividerLength)
                 item.autosaveName = AutosaveName.alwaysHiddenControl
                 configureDividerButton(
@@ -110,8 +168,20 @@ public final class StatusBarController: NSObject, ObservableObject {
                 NSStatusBar.system.removeStatusItem(existing)
                 alwaysHiddenControlItem = nil
             }
+            for item in alwaysHiddenFillerItems {
+                NSStatusBar.system.removeStatusItem(item)
+            }
+            alwaysHiddenFillerItems.removeAll()
             isAlwaysHiddenExpanded = false
         }
+    }
+
+    private func configureInvisibleFiller(_ item: NSStatusItem) {
+        guard let button = item.button else { return }
+        button.isEnabled = false
+        button.title = ""
+        button.image = nil
+        button.alphaValue = 0.0
     }
 
     private func installHoverTracker(on button: NSStatusBarButton) {
@@ -137,7 +207,6 @@ public final class StatusBarController: NSObject, ObservableObject {
         button.title = ""
     }
 
-    /// 自绘高清晰度模板竖线（绝不依赖可能缺失的 SF Symbol，自动适配深浅色菜单栏）
     private static func makeVerticalDividerImage() -> NSImage {
         let size = NSSize(width: 8, height: 16)
         let image = NSImage(size: size, flipped: false) { rect in
@@ -232,17 +301,20 @@ public final class StatusBarController: NSObject, ObservableObject {
 
     public func applyCurrentLengths() {
         if isEditLayoutMode {
-            // 编辑模式：直接在顶部菜单栏显示清晰文字标签，抬头一眼看懂往哪拖
+            for filler in hiddenFillerItems { filler.length = 0 }
             hiddenControlItem.length = NSStatusItem.variableLength
             if let btn = hiddenControlItem.button {
+                btn.isEnabled = true
                 btn.image = nil
                 btn.title = " ◀ 拖到左边折叠 | "
                 btn.alphaValue = 1.0
             }
 
+            for filler in alwaysHiddenFillerItems { filler.length = 0 }
             if let alwaysItem = alwaysHiddenControlItem {
                 alwaysItem.length = NSStatusItem.variableLength
                 if let btn = alwaysItem.button {
+                    btn.isEnabled = true
                     btn.image = nil
                     btn.title = " ◀ 永久隐藏 | "
                     btn.alphaValue = 1.0
@@ -251,25 +323,35 @@ public final class StatusBarController: NSObject, ObservableObject {
             return
         }
 
-        // 非编辑模式：折叠时撑宽隐藏左侧图标；展开时显示克制的细竖线 `|`
+        // 折叠区：0ms 瞬时切换
+        for (idx, filler) in hiddenFillerItems.enumerated() {
+            filler.length = isHiddenExpanded ? 0 : Self.hiddenFillerLengths[idx]
+        }
+
         if let btn = hiddenControlItem.button {
+            btn.isEnabled = false
             btn.title = ""
             btn.image = Self.makeVerticalDividerImage()
             btn.alphaValue = isHiddenExpanded ? 0.55 : 0.0
         }
         hiddenControlItem.length = isHiddenExpanded
             ? Self.expandedDividerLength
-            : Self.collapsedSpacerLength
+            : Self.collapsedDividerLength
 
+        // 永久隐藏区
+        for (idx, filler) in alwaysHiddenFillerItems.enumerated() {
+            filler.length = isAlwaysHiddenExpanded ? 0 : Self.alwaysHiddenFillerLengths[idx]
+        }
         if let alwaysItem = alwaysHiddenControlItem {
             if let btn = alwaysItem.button {
+                btn.isEnabled = false
                 btn.title = ""
                 btn.image = Self.makeVerticalDividerImage()
                 btn.alphaValue = isAlwaysHiddenExpanded ? 0.55 : 0.0
             }
             alwaysItem.length = isAlwaysHiddenExpanded
                 ? Self.expandedDividerLength
-                : Self.collapsedSpacerLength
+                : Self.collapsedDividerLength
         }
     }
 

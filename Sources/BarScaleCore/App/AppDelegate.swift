@@ -72,6 +72,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
+        statusBar?.shutdown()
         statusBar?.collapseAll()
         triggerManager?.shutdown()
         hotkeyManager?.shutdown()
