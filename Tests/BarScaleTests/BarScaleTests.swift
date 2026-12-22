@@ -71,4 +71,12 @@ final class BarScaleTests: XCTestCase {
         XCTAssertEqual(icon?.width, 128)
         XCTAssertEqual(icon?.height, 128)
     }
+
+    func testCollapseBlockLengthStaysUnderMacOS27HalfScreenLimit() {
+        for width in [1512, 1728, 1920, 2560, 3840] as [CGFloat] {
+            let block = StatusBarController.collapseBlockLength(forScreenWidth: width)
+            XCTAssertLessThan(block, width * 0.50, "single block must stay under 50% of \(width)")
+            XCTAssertGreaterThan(block * 2, width * 0.90, "two blocks must cover >90% of \(width)")
+        }
+    }
 }

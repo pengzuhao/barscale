@@ -302,9 +302,8 @@ private struct LayoutGuideTab: View {
                 .padding(.vertical, 4)
             }
 
-            Section("进阶分区") {
-                Toggle("额外启用「永久隐藏区」（Option+点击才展开）", isOn: $settings.enableAlwaysHiddenSection)
-                Text("默认关闭，只需一条折叠线最省心；开启后顶部菜单栏会多一条「◀ 永久隐藏 |」界线，适合收纳几乎用不到的后台图标。")
+            Section("小技巧") {
+                Label("图标过多时，可切到左侧「间距压缩」选「紧凑」，系统菜单栏原生即可多容纳约 40% 的图标。", systemImage: "lightbulb")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -418,19 +417,8 @@ private struct HotkeysSettingsTab: View {
 
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("展开 / 收起永久隐藏区")
-                        Text("等效于按住 Option 点击 BarScale 按钮")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    HotkeyRecorderButton(binding: $settings.toggleAlwaysHiddenHotkey)
-                }
-
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
                         Text("开启 / 关闭编辑布局模式")
-                        Text("亮出分隔符以便在菜单栏直接 ⌘+拖拽整理")
+                        Text("亮出「◀ 拖到左边折叠 |」以便在菜单栏直接 ⌘+拖拽整理")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
