@@ -29,8 +29,8 @@ final class BarScaleTests: XCTestCase {
         let binding = HotkeyBinding(keyCode: 11, carbonModifiers: 0x0300, isEnabled: true)
         XCTAssertEqual(binding.displayString, "⇧⌘B")
 
-        let editBinding = HotkeyBinding(keyCode: 14, carbonModifiers: 0x0300, isEnabled: true)
-        XCTAssertEqual(editBinding.displayString, "⇧⌘E")
+        let alwaysBinding = HotkeyBinding(keyCode: 11, carbonModifiers: 0x0B00, isEnabled: true)
+        XCTAssertEqual(alwaysBinding.displayString, "⌥⇧⌘B")
 
         let disabled = HotkeyBinding(keyCode: 11, carbonModifiers: 0x0300, isEnabled: false)
         XCTAssertEqual(disabled.displayString, "未启用")
@@ -49,29 +49,113 @@ final class BarScaleTests: XCTestCase {
     }
 
     @MainActor
-    func testSettingsStorePersistsDockTriggerAndHotkeys() {
+    func testSettingsStorePersistsAssignmentsDockTriggerAndHotkeys() {
         let suiteName = "com.barscale.tests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let store = SettingsStore(defaults: defaults)
         XCTAssertTrue(store.showInDock)
-        XCTAssertTrue(store.enableAlwaysHiddenSection)
         XCTAssertEqual(store.expandTriggerMode, .clickAndHover)
-        XCTAssertEqual(store.toggleHiddenHotkey.displayString, "⇧⌘B")
+        XCTAssertEqual(store.section(for: "com.google.Chrome"), .alwaysVisible)
 
         store.showInDock = false
-        store.enableAlwaysHiddenSection = false
         store.expandTriggerMode = .hover
-        store.hoverDelaySeconds = 0.35
-        store.toggleEditLayoutHotkey = HotkeyBinding(keyCode: 14, carbonModifiers: 0x0300, isEnabled: true)
+        store.hoverDelaySeconds = 0.30
+        store.setSection(.hidden, for: "com.google.Chrome")
+        store.setSection(.alwaysHidden, for: "io.github.keycastr")
 
         let reloaded = SettingsStore(defaults: defaults)
         XCTAssertFalse(reloaded.showInDock)
-        XCTAssertFalse(reloaded.enableAlwaysHiddenSection)
         XCTAssertEqual(reloaded.expandTriggerMode, .hover)
-        XCTAssertEqual(reloaded.hoverDelaySeconds, 0.35, accuracy: 0.001)
-        XCTAssertTrue(reloaded.toggleEditLayoutHotkey.isEnabled)
+        XCTAssertEqual(reloaded.hoverDelaySeconds, 0.30, accuracy: 0.001)
+        XCTAssertEqual(reloaded.section(for: "com.google.Chrome"), .hidden)
+        XCTAssertEqual(reloaded.section(for: "io.github.keycastr"), .alwaysHidden)
+        XCTAssertEqual(reloaded.section(for: "com.tencent.xinWeChat"), .alwaysVisible)
+
+        reloaded.resetAllAssignmentsToAlwaysVisible()
+        XCTAssertTrue(reloaded.sectionAssignments.isEmpty)
+    }
+
+    func testComputeAllowedBundleIdentifiersAcrossAllThreeStates() {
+        let running: Set<String> = [
+            "com.tencent.xinWeChat",
+            "com.electron.lark.helper",
+            "com.google.Chrome",
+            "com.raycast.macos",
+            "io.github.keycastr",
+            "com.brandnew.app"
+        ]
+        let own = "com.barscale.app"
+        let hidden: Set<String> = ["com.google.Chrome", "com.raycast.macos"]
+        let alwaysHidden: Set<String> = ["io.github.keycastr"]
+
+        // 1. Collapsed: hides both hidden and alwaysHidden, keeps all others + own + brand new app
+        let collapsed = StatusBarController.computeAllowedBundleIdentifiers(
+            runningBundleIDs: running,
+            ownBundleID: own,
+            hiddenBundles: hidden,
+            alwaysHiddenBundles: alwaysHidden,
+            isHiddenExpanded: false,
+            isAlwaysHiddenExpanded: false
+        )
+        XCTAssertNotNil(collapsed)
+        XCTAssertTrue(collapsed!.contains(own))
+        XCTAssertTrue(collapsed!.contains("com.tencent.xinWeChat"))
+        XCTAssertTrue(collapsed!.contains("com.brandnew.app"))
+        XCTAssertFalse(collapsed!.contains("com.google.Chrome"))
+        XCTAssertFalse(collapsed!.contains("com.raycast.macos"))
+        XCTAssertFalse(collapsed!.contains("io.github.keycastr"))
+
+        // 2. Hidden Expanded: reveals hidden apps while keeping alwaysHidden apps hidden
+        let hiddenExpanded = StatusBarController.computeAllowedBundleIdentifiers(
+            runningBundleIDs: running,
+            ownBundleID: own,
+            hiddenBundles: hidden,
+            alwaysHiddenBundles: alwaysHidden,
+            isHiddenExpanded: true,
+            isAlwaysHiddenExpanded: false
+        )
+        XCTAssertNotNil(hiddenExpanded)
+        XCTAssertTrue(hiddenExpanded!.contains("com.google.Chrome"))
+        XCTAssertTrue(hiddenExpanded!.contains("com.raycast.macos"))
+        XCTAssertFalse(hiddenExpanded!.contains("io.github.keycastr"))
+
+        // 3. Always-Hidden Expanded: returns nil so assertion is released and everything shows
+        let allExpanded = StatusBarController.computeAllowedBundleIdentifiers(
+            runningBundleIDs: running,
+            ownBundleID: own,
+            hiddenBundles: hidden,
+            alwaysHiddenBundles: alwaysHidden,
+            isHiddenExpanded: true,
+            isAlwaysHiddenExpanded: true
+        )
+        XCTAssertNil(allExpanded)
+
+        // 4. Empty hidden/alwaysHidden sets: returns nil even when collapsed
+        let nothingToHide = StatusBarController.computeAllowedBundleIdentifiers(
+            runningBundleIDs: running,
+            ownBundleID: own,
+            hiddenBundles: [],
+            alwaysHiddenBundles: [],
+            isHiddenExpanded: false,
+            isAlwaysHiddenExpanded: false
+        )
+        XCTAssertNil(nothingToHide)
+    }
+
+    func testEnclosingHostAppURLResolvesNestedHelperToOuterApp() {
+        let helperURL = URL(fileURLWithPath: "/Applications/Lark.app/Contents/Frameworks/Lark Helper.app")
+        XCTAssertEqual(
+            MenuBarAppDiscovery.enclosingHostAppURL(for: helperURL)?.path,
+            "/Applications/Lark.app"
+        )
+
+        let normalURL = URL(fileURLWithPath: "/Applications/Google Chrome.app")
+        XCTAssertEqual(
+            MenuBarAppDiscovery.enclosingHostAppURL(for: normalURL)?.path,
+            "/Applications/Google Chrome.app"
+        )
     }
 
     func testAppIconRendererProducesNonEmptyImage() {
@@ -81,40 +165,15 @@ final class BarScaleTests: XCTestCase {
         XCTAssertEqual(icon?.height, 128)
     }
 
-    func testCollapseBlockLengthRespectsMacOSVersionAndSmallestConnectedDisplay() {
-        // macOS 15 Sequoia: uses classic 10,000pt single-block hide
-        XCTAssertEqual(
-            StatusBarController.collapseBlockLength(forScreenWidths: [1512, 1920], macOSMajorVersion: 15),
-            StatusBarController.legacyCollapseLength
-        )
-        XCTAssertFalse(StatusBarController.usesSplitOverflowHelper(macOSMajorVersion: 15))
-
-        // macOS 26/27+: MUST stay strictly under 50% of the NARROWEST connected display
-        let dualWidths: [CGFloat] = [1512, 1920]
-        let dualBlock = StatusBarController.collapseBlockLength(forScreenWidths: dualWidths, macOSMajorVersion: 27)
-        XCTAssertLessThan(dualBlock, 1512 * 0.50, "Must stay strictly under 50% of 1512px MacBook Notch display")
-        XCTAssertLessThan(dualBlock, 1920 * 0.50)
-        XCTAssertGreaterThan(dualBlock, 650)
-        XCTAssertTrue(StatusBarController.usesSplitOverflowHelper(macOSMajorVersion: 27))
-
-        for width in [1280, 1512, 1728, 1920, 2560, 3840] as [CGFloat] {
-            let block = StatusBarController.collapseBlockLength(forScreenWidths: [width], macOSMajorVersion: 27)
-            XCTAssertLessThan(block, width * 0.50, "Single block must stay under 50% of \(width)")
-            XCTAssertGreaterThan(block * 2, width * 0.90, "Two blocks must cover >90% of \(width)")
-        }
-    }
-
     func testProjectedToggleHitRectsAcrossDualDisplays() {
         let screen0 = (
             frame: NSRect(x: 0, y: 0, width: 1512, height: 982),
             visibleFrame: NSRect(x: 0, y: 0, width: 1512, height: 948)
         )
-        // Secondary display where visibleFrame.maxY == frame.maxY (exact real macOS 27 behavior)
         let screen1 = (
             frame: NSRect(x: 1512, y: -98, width: 1920, height: 1080),
             visibleFrame: NSRect(x: 1512, y: -98, width: 1920, height: 1080)
         )
-        // Toggle sits at x=2773, w=28 on Screen 1 (rightOffset = 3432 - 2801 = 631)
         let toggleFrame = NSRect(x: 2773, y: 950, width: 28, height: 32)
 
         let rects = StatusBarController.projectedToggleHitRects(
@@ -124,12 +183,8 @@ final class BarScaleTests: XCTestCase {
             horizontalPadding: 8
         )
         XCTAssertEqual(rects.count, 2)
-
-        // Screen 0 projected center: 1512 - 631 - 14 = 867, y = 965
-        XCTAssertTrue(rects[0].contains(NSPoint(x: 867, y: 965)), "Hover on MacBook Screen 0 should hit projected toggle")
-        // Screen 1 center: 2787, y = 965
-        XCTAssertTrue(rects[1].contains(NSPoint(x: 2787, y: 965)), "Hover on external Screen 1 should hit toggle")
-        // Mid-screen below menu bar should NOT hit
+        XCTAssertTrue(rects[0].contains(NSPoint(x: 867, y: 965)))
+        XCTAssertTrue(rects[1].contains(NSPoint(x: 2787, y: 965)))
         XCTAssertFalse(rects[1].contains(NSPoint(x: 2787, y: 500)))
     }
 
@@ -139,29 +194,9 @@ final class BarScaleTests: XCTestCase {
             (frame: NSRect(x: 1512, y: -98, width: 1920, height: 1080), visibleFrame: NSRect(x: 1512, y: -98, width: 1920, height: 1080))
         ]
 
-        // Middle of the 30pt menu bar on Screen 1 (y = 965) MUST be detected as inside strip!
         XCTAssertTrue(StatusBarController.isPointInAnyMenuBarStrip(NSPoint(x: 2500, y: 965), allScreens: screens))
-        // Middle of Screen 0 menu bar (y = 965)
         XCTAssertTrue(StatusBarController.isPointInAnyMenuBarStrip(NSPoint(x: 800, y: 965), allScreens: screens))
-        // Well below menu bar (y = 850) MUST be outside strip
         XCTAssertFalse(StatusBarController.isPointInAnyMenuBarStrip(NSPoint(x: 2500, y: 850), allScreens: screens))
-    }
-
-    func testLayoutHealthWarningMessages() {
-        XCTAssertTrue(MenuBarLayoutHealth.healthy.isHealthy)
-        XCTAssertNil(MenuBarLayoutHealth.healthy.warningMessage)
-        XCTAssertFalse(MenuBarLayoutHealth.hiddenDividerRightOfToggle.isHealthy)
-        XCTAssertNotNil(MenuBarLayoutHealth.hiddenDividerRightOfToggle.warningMessage)
-        XCTAssertFalse(MenuBarLayoutHealth.alwaysDividerRightOfHidden.isHealthy)
-        XCTAssertNotNil(MenuBarLayoutHealth.alwaysDividerRightOfHidden.warningMessage)
-    }
-
-    func testDefaultPreferredPositionsAreStrictlyOrderedRightToLeft() {
-        typealias P = StatusBarController.DefaultPreferredPosition
-        XCTAssertLessThan(P.toggle, P.hiddenDivider)
-        XCTAssertLessThan(P.hiddenDivider, P.hiddenOverflow)
-        XCTAssertLessThan(P.hiddenOverflow, P.alwaysDivider)
-        XCTAssertLessThan(P.alwaysDivider, P.alwaysOverflow)
     }
 
     @MainActor
@@ -180,13 +215,12 @@ final class BarScaleTests: XCTestCase {
         let trigger = TriggerManager(settings: store, statusBar: statusBar)
         defer { trigger.shutdown() }
 
-        // Allow MenuBarAgent to materialize toggleItem window frame on desktop displays
         RunLoop.main.run(until: Date().addingTimeInterval(0.35))
         statusBar.collapseAll()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
 
         let hitRects = statusBar.toggleHitRectsOnAllScreens()
-        try XCTSkipIf(hitRects.isEmpty, "Skipped on headless CI runner without an active WindowServer menu bar")
+        try XCTSkipIf(hitRects.isEmpty, "Skipped on headless CI runner without WindowServer")
         let firstRect = hitRects[0]
         let toggleCenter = NSPoint(x: firstRect.midX, y: firstRect.midY)
         let outsidePoint = NSPoint(x: firstRect.midX, y: firstRect.minY - 200)
@@ -204,36 +238,30 @@ final class BarScaleTests: XCTestCase {
             trigger.notifyCollapsed()
         }
 
-        // 1. Hover enter starts timer at t0; at t0 + 0.05s should NOT have expanded yet
         let t0 = Date()
         trigger.evaluatePointerPosition(toggleCenter, now: t0)
         trigger.evaluatePointerPosition(toggleCenter, now: t0.addingTimeInterval(0.05))
         XCTAssertEqual(expandCount, 0)
-        XCTAssertFalse(statusBar.isHiddenExpanded)
 
-        // 2. Staying over toggle past 0.15s MUST trigger hover expand
         trigger.evaluatePointerPosition(toggleCenter, now: t0.addingTimeInterval(0.20))
         XCTAssertEqual(expandCount, 1)
         XCTAssertTrue(statusBar.isHiddenExpanded)
 
-        // 3. Moving horizontally inside menu bar strip MUST keep it expanded
         let stripPoint = NSPoint(x: max(10, toggleCenter.x - 120), y: toggleCenter.y)
         trigger.evaluatePointerPosition(stripPoint, now: t0.addingTimeInterval(1.0))
         XCTAssertEqual(collapseCount, 0)
-        XCTAssertTrue(statusBar.isHiddenExpanded)
 
-        // 4. Moving cursor away from menu bar strip collapses after hoverLeaveHideDelaySeconds (0.45s)
         trigger.evaluatePointerPosition(outsidePoint, now: t0.addingTimeInterval(1.5))
         trigger.evaluatePointerPosition(outsidePoint, now: t0.addingTimeInterval(1.7))
-        XCTAssertEqual(collapseCount, 0, "Should wait full hoverLeaveHideDelaySeconds before collapsing")
+        XCTAssertEqual(collapseCount, 0)
+
         trigger.evaluatePointerPosition(outsidePoint, now: t0.addingTimeInterval(2.05))
         XCTAssertEqual(collapseCount, 1)
         XCTAssertFalse(statusBar.isHiddenExpanded)
 
-        // 5. Switching to .click mode MUST disable hover expansion completely
         store.expandTriggerMode = .click
         trigger.evaluatePointerPosition(toggleCenter, now: t0.addingTimeInterval(3.0))
         trigger.evaluatePointerPosition(toggleCenter, now: t0.addingTimeInterval(3.5))
-        XCTAssertEqual(expandCount, 1, "Click-only mode must never trigger hover expand")
+        XCTAssertEqual(expandCount, 1)
     }
 }

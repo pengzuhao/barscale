@@ -2,10 +2,10 @@ import AppKit
 import Combine
 import Foundation
 
-/// 零权限多屏悬停（Hover）与自动收起管理器：
-/// - 结合全局/本地 `mouseMoved` 监听器与轻量 `NSEvent.mouseLocation` 保底轮询（80ms，仅在启用悬停时运行）
-/// - 在主屏与副屏、前台与后台均 100% 可靠触发 Hover 展开，无需任何辅助功能或屏幕录制权限
-/// - 当用户在展开的菜单栏中点击某图标下拉菜单时自动暂停移出收起，避免误关下拉菜单
+/// 多屏悬停（Hover）与自动收起管理器：
+/// - 结合全局/本地 `mouseMoved` 监听器与轻量 `NSEvent.mouseLocation` 保底检测（80ms，仅启用悬停时运行）
+/// - 主屏、副屏及后台状态下均精准响应悬停展开与移出自动收起
+/// - 用户点击展开后的图标下拉菜单时自动暂停移出收起，避免误关菜单
 @MainActor
 public final class TriggerManager {
     private let settings: SettingsStore
@@ -17,7 +17,6 @@ public final class TriggerManager {
     private var globalMouseMoveMonitor: Any?
     private var localMouseMoveMonitor: Any?
     private var globalClickMonitor: Any?
-    private var globalMouseUpMonitor: Any?
     private var localKeyMonitor: Any?
     private var workspaceObserver: NSObjectProtocol?
 
@@ -44,7 +43,6 @@ public final class TriggerManager {
         if let m = globalMouseMoveMonitor { NSEvent.removeMonitor(m) }
         if let m = localMouseMoveMonitor { NSEvent.removeMonitor(m) }
         if let m = globalClickMonitor { NSEvent.removeMonitor(m) }
-        if let m = globalMouseUpMonitor { NSEvent.removeMonitor(m) }
         if let m = localKeyMonitor { NSEvent.removeMonitor(m) }
         if let obs = workspaceObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(obs)
@@ -56,12 +54,6 @@ public final class TriggerManager {
         clickedInsideMenuBarSinceExpand = false
         hoverEnterStartTime = nil
         hoverLeaveStartTime = nil
-
-        if statusBar?.isOrganizingMode == true {
-            cancelRehideTimer()
-            return
-        }
-
         updateHoverWatcherLifecycle()
         scheduleAutoRehideIfNeeded()
     }
@@ -112,15 +104,6 @@ public final class TriggerManager {
             }
         }
 
-        globalMouseUpMonitor = NSEvent.addGlobalMonitorForEvents(
-            matching: [.leftMouseUp]
-        ) { [weak self] _ in
-            Task { @MainActor in
-                guard let self, let sb = self.statusBar, sb.isAnyExpanded else { return }
-                sb.refreshLayoutHealth()
-            }
-        }
-
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             if event.keyCode == 53 { // Esc
                 Task { @MainActor in
@@ -140,8 +123,7 @@ public final class TriggerManager {
                 guard let self,
                       self.settings.rehideOnAppSwitch,
                       let sb = self.statusBar,
-                      sb.isAnyExpanded,
-                      !sb.isOrganizingMode
+                      sb.isAnyExpanded
                 else { return }
                 self.onAutoRehideTriggered?()
             }
@@ -172,19 +154,17 @@ public final class TriggerManager {
         hoverLeaveStartTime = nil
     }
 
-    /// 核心指针状态机（支持测试注入坐标）
+    /// 核心指针状态机（支持单元测试注入坐标与时间戳）
     public func evaluatePointerPosition(_ mouseLoc: NSPoint, now: Date = Date()) {
         guard let sb = statusBar else { return }
 
-        // 整理模式或正在拖拽（如 ⌘+拖拽）时绝不自动触发展开/收起
-        if sb.isOrganizingMode || NSEvent.pressedMouseButtons != 0 {
+        if NSEvent.pressedMouseButtons != 0 {
             hoverEnterStartTime = nil
             hoverLeaveStartTime = nil
             return
         }
 
         if !sb.isAnyExpanded {
-            // 折叠态：检测是否悬停在 `<` 主按钮上
             guard settings.expandTriggerMode.supportsHover else {
                 hoverEnterStartTime = nil
                 return
@@ -203,7 +183,6 @@ public final class TriggerManager {
                 hoverEnterStartTime = nil
             }
         } else {
-            // 展开态：若通过悬停展开（或纯悬停模式）且用户未点开图标下拉菜单，则移离菜单栏后平滑收起
             let shouldAutoCollapseOnLeave = (expandedViaHover || settings.expandTriggerMode == .hover)
                 && !clickedInsideMenuBarSinceExpand
             guard shouldAutoCollapseOnLeave else {
@@ -227,16 +206,11 @@ public final class TriggerManager {
     }
 
     private func handleGlobalClick() {
-        guard let sb = statusBar,
-              sb.isAnyExpanded,
-              !sb.isOrganizingMode
-        else {
-            return
-        }
+        guard let sb = statusBar, sb.isAnyExpanded else { return }
 
         let mouseLoc = NSEvent.mouseLocation
         if sb.isCursorInAnyMenuBarStrip(mouseLoc) {
-            // 用户正在点击某个折叠图标打开其下拉菜单：暂停移出即收起，避免误关菜单
+            // 用户正在点击某个折叠区图标的下拉菜单，暂停移出即收起
             clickedInsideMenuBarSinceExpand = true
             hoverLeaveStartTime = nil
             scheduleAutoRehideIfNeeded()
@@ -257,8 +231,7 @@ public final class TriggerManager {
             Task { @MainActor in
                 guard let self,
                       let sb = self.statusBar,
-                      sb.isAnyExpanded,
-                      !sb.isOrganizingMode
+                      sb.isAnyExpanded
                 else { return }
 
                 if NSEvent.pressedMouseButtons != 0 ||

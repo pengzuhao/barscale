@@ -2,13 +2,17 @@ import AppKit
 import Combine
 import Foundation
 
-/// BarScale 主应用协调器（零系统隐私权限，支持前台显示 Dock / 后台仅菜单栏无缝切换）
+/// BarScale 主应用协调器：
+/// - 驱动 macOS 27 原生菜单栏显隐引擎 + 双源授权发现（辅助功能 + 完全磁盘访问）
+/// - 支持前台显示程序坞 / 后台仅菜单栏无缝切换
 @MainActor
 public final class AppDelegate: NSObject, NSApplicationDelegate {
     private let settings = SettingsStore.shared
+    private let permissions = PermissionManager.shared
     private let spacingManager = MenuBarSpacingManager.shared
     private let launchAtLogin = LaunchAtLoginManager.shared
 
+    private var discovery: MenuBarAppDiscovery!
     private var statusBar: StatusBarController!
     private var hotkeyManager: HotkeyManager!
     private var triggerManager: TriggerManager!
@@ -26,7 +30,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
         MainMenuBuilder.installMainMenu(
             onOpenSettings: { [weak self] in
-                self?.settingsController.show(tab: .general)
+                self?.settingsController.show(tab: .layout)
             },
             onToggleDockVisibility: { [weak self] in
                 self?.settings.showInDock.toggle()
@@ -36,12 +40,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         )
 
+        discovery = MenuBarAppDiscovery(permissions: permissions)
         statusBar = StatusBarController(settings: settings)
         hotkeyManager = HotkeyManager(settings: settings)
         triggerManager = TriggerManager(settings: settings, statusBar: statusBar)
 
         let settingsVM = SettingsViewModel(
             settings: settings,
+            permissions: permissions,
+            discovery: discovery,
             statusBar: statusBar,
             spacing: spacingManager,
             launchAtLogin: launchAtLogin
@@ -53,7 +60,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
         applyActivationPolicy(showInDock: settings.showInDock, activate: settings.showInDock)
         if settings.showInDock {
-            settingsController.show(tab: .general)
+            settingsController.show(tab: .layout)
         }
     }
 
@@ -65,7 +72,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     /// 前台模式下点击程序坞（Dock）图标时重新唤起主窗口
     public func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if !flag {
-            settingsController.show(tab: .general)
+            settingsController.show(tab: .layout)
         }
         return true
     }
@@ -73,6 +80,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     public func applicationWillTerminate(_ notification: Notification) {
         triggerManager?.shutdown()
         hotkeyManager?.shutdown()
+        discovery?.shutdown()
         statusBar?.shutdown()
     }
 
@@ -103,6 +111,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func wireCallbacks(settingsVM: SettingsViewModel) {
+        discovery.onAppsChanged = { [weak self] _ in
+            self?.statusBar.refreshVisibilityPolicy()
+        }
+
         statusBar.onToggleHiddenRequested = { [weak self] in
             self?.toggleHiddenSection(viaHover: false)
         }
@@ -111,16 +123,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.toggleAlwaysHiddenSection()
         }
 
-        statusBar.onToggleOrganizeRequested = { [weak self] in
-            self?.toggleOrganizingMode()
-        }
-
-        statusBar.onResetDividersRequested = { [weak self] in
-            self?.resetDividers()
-        }
-
-        statusBar.onOpenSettingsRequested = { [weak self] in
-            self?.settingsController.show(tab: .general)
+        statusBar.onOpenMainWindowRequested = { [weak self] in
+            self?.settingsController.show(tab: .layout)
         }
 
         statusBar.onToggleDockVisibilityRequested = { [weak self] in
@@ -148,8 +152,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.toggleHiddenSection(viaHover: false)
             case .toggleAlwaysHidden:
                 self.toggleAlwaysHiddenSection()
-            case .toggleEditLayout:
-                self.toggleOrganizingMode()
+            case .openMainWindow:
+                self.settingsController.show(tab: .layout)
             }
         }
 
@@ -159,14 +163,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
         settingsVM.onToggleAlwaysHidden = { [weak self] in
             self?.toggleAlwaysHiddenSection()
-        }
-
-        settingsVM.onToggleOrganize = { [weak self] in
-            self?.toggleOrganizingMode()
-        }
-
-        settingsVM.onResetDividers = { [weak self] in
-            self?.resetDividers()
         }
     }
 
@@ -190,20 +186,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             statusBar.setAlwaysHiddenExpanded(true)
             triggerManager.notifyExpanded(viaHover: false)
         }
-    }
-
-    private func toggleOrganizingMode() {
-        if statusBar.isOrganizingMode {
-            collapseAll()
-        } else {
-            statusBar.setOrganizingMode(true)
-            triggerManager.notifyExpanded(viaHover: false)
-        }
-    }
-
-    private func resetDividers() {
-        statusBar.resetControlItemPositions()
-        triggerManager.notifyExpanded(viaHover: false)
     }
 
     private func collapseAll() {

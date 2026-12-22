@@ -2,266 +2,72 @@ import AppKit
 import Combine
 import Foundation
 
-/// 管理菜单栏原生 NSStatusItem（零系统隐私权限，三区：常驻区 | 折叠区 | 永久隐藏区）：
-///
-/// 布局（从左到右）：
-/// `[永久隐藏区图标]  ⋮  [折叠区图标]  |  [常驻区图标]  <`
-///
-/// 核心机制：
-/// - 展开时辅助占位项直接 `isVisible = false`（0.0pt 零缝隙），主界线仅保留极简原生符号 `|`（12pt）与 `⋮`（12pt），绝不在菜单栏塞入大段文字或干扰前台软件菜单；
-/// - 折叠时按系统版本与所有屏幕最小宽度自适应计算安全块宽：
-///   - macOS 15：单块 `10_000pt` 原生瞬时折叠；
-///   - macOS 26/27+：单块 `floor(minScreenWidth * 0.46)`（严格低于所有已连显示器 50% 屏宽上限，彻底避免 `MenuBarAgent` 踢出与跨屏失效），并在辅助块未错位时协同覆盖超宽屏短菜单场景；
-/// - 内置实时顺序健康校验与多屏投影命中区域计算，支持零权限精准 Hover 与防错位保护。
+/// 极简单图标菜单栏控制器（基于 macOS 27 原生 `MBAssessmentModeAssertion` 显隐引擎）：
+/// - 顶部菜单栏仅常驻 1 个极简 `<` / `>` 主开关按钮（零分隔符、零空白占位块、零遮挡应用菜单）
+/// - 折叠时仅隐藏用户放入「折叠区」与「永久隐藏区」的精确 Bundle ID，其余全部运行中应用与系统图标 100% 保持正常显示
+/// - 展开「折叠区」时自动释放折叠区图标，同时仍保持「永久隐藏区」收起
+/// - `Option + 左键` 或快捷键可展开「永久隐藏区」，退出或崩溃时自动 100% 恢复完整菜单栏
 @MainActor
 public final class StatusBarController: NSObject, ObservableObject {
-    public static let expandedDividerLength: CGFloat = 12
-    public static let organizingDividerLength: CGFloat = 14
-    nonisolated public static let legacyCollapseLength: CGFloat = 10_000
-
-    public enum AutosaveName {
-        public static let toggle = "BarScale.V6.Toggle"
-        public static let hiddenDivider = "BarScale.V6.HiddenDivider"
-        public static let hiddenOverflow = "BarScale.V6.HiddenOverflow"
-        public static let alwaysDivider = "BarScale.V6.AlwaysDivider"
-        public static let alwaysOverflow = "BarScale.V6.AlwaysOverflow"
-    }
-
-    /// 首次启动与一键重置的默认距右缘位置（pt）：
-    /// - `<` 主按钮停靠在电池/控制中心左侧（即使 14" 刘海屏有 20 个图标也永远清晰可见）
-    /// - `|` 折叠界线默认位于 `<` 左侧 ~190pt（开箱即保留右侧常用图标、折叠左侧多余图标）
-    /// - `⋮` 永久隐藏界线默认位于 `|` 更左侧，严格单调递进：toggle < hiddenDivider < hiddenOverflow < alwaysDivider < alwaysOverflow
-    public enum DefaultPreferredPosition {
-        nonisolated public static let toggle: Double = 240
-        nonisolated public static let hiddenDivider: Double = 430
-        nonisolated public static let hiddenOverflow: Double = 431
-        nonisolated public static let alwaysDivider: Double = 620
-        nonisolated public static let alwaysOverflow: Double = 621
-    }
+    public static let toggleAutosaveName = "BarScale.Toggle"
+    public static let defaultTogglePreferredPosition: Double = 240
 
     @Published public private(set) var isHiddenExpanded: Bool = false
     @Published public private(set) var isAlwaysHiddenExpanded: Bool = false
-    @Published public private(set) var isOrganizingMode: Bool = false
-    @Published public private(set) var layoutHealth: MenuBarLayoutHealth = .healthy
 
     public var isAnyExpanded: Bool {
-        isHiddenExpanded || isAlwaysHiddenExpanded || isOrganizingMode
-    }
-
-    public var orderWarningMessage: String? {
-        layoutHealth.warningMessage
+        isHiddenExpanded || isAlwaysHiddenExpanded
     }
 
     public private(set) var toggleItem: NSStatusItem!
-    public private(set) var hiddenDividerItem: NSStatusItem!
-    private var hiddenOverflowItem: NSStatusItem!
-
-    public private(set) var alwaysDividerItem: NSStatusItem?
-    private var alwaysOverflowItem: NSStatusItem?
 
     public var onToggleHiddenRequested: (() -> Void)?
     public var onToggleAlwaysHiddenRequested: (() -> Void)?
-    public var onToggleOrganizeRequested: (() -> Void)?
-    public var onResetDividersRequested: (() -> Void)?
-    public var onOpenSettingsRequested: (() -> Void)?
+    public var onOpenMainWindowRequested: (() -> Void)?
     public var onToggleDockVisibilityRequested: (() -> Void)?
     public var onApplySpacingPresetRequested: ((MenuBarSpacingConfiguration) -> Void)?
 
     private let settings: SettingsStore
-    private var screenObserver: NSObjectProtocol?
-    private var appSwitchObserver: NSObjectProtocol?
+    private let assertionEngine: NativeMenuBarAssertionEngine
     private var cancellables: Set<AnyCancellable> = []
 
-    public init(settings: SettingsStore) {
+    public init(
+        settings: SettingsStore,
+        assertionEngine: NativeMenuBarAssertionEngine = NativeMenuBarAssertionEngine()
+    ) {
         self.settings = settings
+        self.assertionEngine = assertionEngine
         super.init()
 
-        createStatusItems()
+        createToggleItem()
         bindSettings()
-        observeSystemEvents()
-
-        // 延迟一帧让 MenuBarAgent 完成初始位置注册后再执行首次收起，确保辅助块严格记住在界线左侧
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-            self?.applyCurrentState()
-        }
+        applyVisibilityPolicy()
     }
 
     public func shutdown() {
-        if let obs = screenObserver {
-            NotificationCenter.default.removeObserver(obs)
-            screenObserver = nil
-        }
-        if let obs = appSwitchObserver {
-            NSWorkspace.shared.notificationCenter.removeObserver(obs)
-            appSwitchObserver = nil
-        }
-        removeAllStatusItems()
-    }
-
-    /// 重置全部 BarScale 项的位置并按标准右侧停靠顺序重建，立即展开界线方便 ⌘+拖动
-    public func resetControlItemPositions() {
-        seedDefaultPreferredPositions(forceOverwrite: true)
-
-        removeAllStatusItems()
-        createStatusItems()
-
-        isOrganizingMode = true
-        isHiddenExpanded = true
-        isAlwaysHiddenExpanded = settings.enableAlwaysHiddenSection
-        layoutHealth = .healthy
-
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
-            self?.applyCurrentState()
-        }
-    }
-
-    /// 首次运行（或显式重置）写入默认 Preferred Position，确保 `<` 停靠在菜单栏右侧不被刘海遮挡
-    private func seedDefaultPreferredPositions(forceOverwrite: Bool) {
-        let defaults = UserDefaults.standard
-        let entries: [(String, Double)] = [
-            (AutosaveName.toggle, DefaultPreferredPosition.toggle),
-            (AutosaveName.hiddenDivider, DefaultPreferredPosition.hiddenDivider),
-            (AutosaveName.hiddenOverflow, DefaultPreferredPosition.hiddenOverflow),
-            (AutosaveName.alwaysDivider, DefaultPreferredPosition.alwaysDivider),
-            (AutosaveName.alwaysOverflow, DefaultPreferredPosition.alwaysOverflow)
-        ]
-        for (name, pos) in entries {
-            let posKey = "NSStatusItem Preferred Position \(name)"
-            let visKey = "NSStatusItem Visible \(name)"
-            if forceOverwrite || defaults.object(forKey: posKey) == nil {
-                defaults.set(pos, forKey: posKey)
-            }
-            if forceOverwrite {
-                defaults.removeObject(forKey: visKey)
-            }
-        }
-    }
-
-    private func removeAllStatusItems() {
-        if let item = alwaysOverflowItem {
-            NSStatusBar.system.removeStatusItem(item)
-            alwaysOverflowItem = nil
-        }
-        if let item = alwaysDividerItem {
-            NSStatusBar.system.removeStatusItem(item)
-            alwaysDividerItem = nil
-        }
-        if let item = hiddenOverflowItem {
-            NSStatusBar.system.removeStatusItem(item)
-            hiddenOverflowItem = nil
-        }
-        if let item = hiddenDividerItem {
-            NSStatusBar.system.removeStatusItem(item)
-            hiddenDividerItem = nil
-        }
+        assertionEngine.restoreAll()
         if let item = toggleItem {
             NSStatusBar.system.removeStatusItem(item)
             toggleItem = nil
         }
     }
 
-    private func createStatusItems() {
-        seedDefaultPreferredPositions(forceOverwrite: false)
+    private func createToggleItem() {
+        let posKey = "NSStatusItem Preferred Position \(Self.toggleAutosaveName)"
+        if UserDefaults.standard.object(forKey: posKey) == nil {
+            UserDefaults.standard.set(Self.defaultTogglePreferredPosition, forKey: posKey)
+        }
 
-        // 从右到左依次创建并显式 isVisible = true，保证 MenuBarAgent 注册严格顺序：
-        // [alwaysOverflow] [alwaysDivider ⋮] [hiddenOverflow] [hiddenDivider |] [toggle <]
-        toggleItem = makeStatusItem(length: NSStatusItem.squareLength, autosaveName: AutosaveName.toggle)
+        toggleItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        toggleItem.autosaveName = Self.toggleAutosaveName
+        toggleItem.isVisible = true
+
         if let button = toggleItem.button {
             button.target = self
             button.action = #selector(handleToggleClick(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
-
-        hiddenDividerItem = makeStatusItem(length: Self.expandedDividerLength, autosaveName: AutosaveName.hiddenDivider)
-        configureDividerButton(
-            hiddenDividerItem,
-            image: Self.makeVerticalDividerImage(),
-            tooltip: "折叠界线「|」：按住 ⌘ 拖动此界线，界线左侧图标将自动折叠"
-        )
-
-        hiddenOverflowItem = makeStatusItem(length: 1, autosaveName: AutosaveName.hiddenOverflow)
-        configureInvisibleHelper(hiddenOverflowItem)
-
-        syncAlwaysHiddenItemPresence()
         updateToggleIcon()
-    }
-
-    private func makeStatusItem(length: CGFloat, autosaveName: String) -> NSStatusItem {
-        let item = NSStatusBar.system.statusItem(withLength: length)
-        item.autosaveName = autosaveName
-        item.isVisible = true
-        return item
-    }
-
-    private func syncAlwaysHiddenItemPresence() {
-        if settings.enableAlwaysHiddenSection {
-            if alwaysDividerItem == nil {
-                let divider = makeStatusItem(length: Self.expandedDividerLength, autosaveName: AutosaveName.alwaysDivider)
-                configureDividerButton(
-                    divider,
-                    image: Self.makeAlwaysHiddenDividerImage(),
-                    tooltip: "永久隐藏界线「⋮」：按住 ⌘ 拖动此界线，界线左侧图标仅在 Option+点击主按钮时显示"
-                )
-                alwaysDividerItem = divider
-            }
-            if alwaysOverflowItem == nil {
-                let helper = makeStatusItem(length: 1, autosaveName: AutosaveName.alwaysOverflow)
-                configureInvisibleHelper(helper)
-                alwaysOverflowItem = helper
-            }
-        } else {
-            if let existing = alwaysOverflowItem {
-                NSStatusBar.system.removeStatusItem(existing)
-                alwaysOverflowItem = nil
-            }
-            if let existing = alwaysDividerItem {
-                NSStatusBar.system.removeStatusItem(existing)
-                alwaysDividerItem = nil
-            }
-            isAlwaysHiddenExpanded = false
-        }
-    }
-
-    private func configureInvisibleHelper(_ item: NSStatusItem) {
-        guard let button = item.button else { return }
-        button.isEnabled = false
-        button.title = ""
-        button.image = nil
-        button.alphaValue = 0.0
-    }
-
-    private func configureDividerButton(_ item: NSStatusItem, image: NSImage, tooltip: String) {
-        guard let button = item.button else { return }
-        button.isEnabled = false
-        button.title = ""
-        button.imagePosition = .imageOnly
-        button.image = image
-        button.toolTip = tooltip
-    }
-
-    private func observeSystemEvents() {
-        screenObserver = NotificationCenter.default.addObserver(
-            forName: NSApplication.didChangeScreenParametersNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in
-                guard let self, !self.isOrganizingMode else { return }
-                self.applyCurrentState()
-            }
-        }
-
-        // 前台应用切换后，菜单栏宽度可能变化（如 Finder 短菜单 ↔ IDE 长菜单），重新核对折叠状态
-        appSwitchObserver = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didActivateApplicationNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in
-                guard let self, !self.isAnyExpanded else { return }
-                self.applyCurrentState()
-            }
-        }
     }
 
     private func bindSettings() {
@@ -272,304 +78,112 @@ public final class StatusBarController: NSObject, ObservableObject {
             }
             .store(in: &cancellables)
 
-        settings.$enableAlwaysHiddenSection
-            .dropFirst()
-            .removeDuplicates()
+        settings.$sectionAssignments
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
-                guard let self else { return }
-                self.syncAlwaysHiddenItemPresence()
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
-                    self?.applyCurrentState()
-                }
+                self?.applyVisibilityPolicy()
             }
             .store(in: &cancellables)
     }
 
-    /// 极简竖线界线 `|`（12pt 宽，零文字污染）
-    private static func makeVerticalDividerImage(bold: Bool = false) -> NSImage {
-        let size = NSSize(width: 8, height: 16)
-        let image = NSImage(size: size, flipped: false) { rect in
-            NSColor.labelColor.setFill()
-            let width: CGFloat = bold ? 2.4 : 1.6
-            let bar = NSRect(x: (rect.width - width) / 2, y: 2, width: width, height: rect.height - 4)
-            NSBezierPath(roundedRect: bar, xRadius: width / 2, yRadius: width / 2).fill()
-            return true
-        }
-        image.isTemplate = true
-        return image
-    }
-
-    /// 极简三点竖线界线 `⋮`（12pt 宽，一眼区分永久隐藏区）
-    private static func makeAlwaysHiddenDividerImage(bold: Bool = false) -> NSImage {
-        let size = NSSize(width: 8, height: 16)
-        let image = NSImage(size: size, flipped: false) { rect in
-            NSColor.labelColor.setFill()
-            let dotSize: CGFloat = bold ? 2.8 : 2.2
-            let x = (rect.width - dotSize) / 2
-            for y in [3.0, 7.0, 11.0] as [CGFloat] {
-                let dot = NSRect(x: x, y: y - dotSize / 2 + 1, width: dotSize, height: dotSize)
-                NSBezierPath(ovalIn: dot).fill()
-            }
-            return true
-        }
-        image.isTemplate = true
-        return image
-    }
-
     public func updateToggleIcon() {
         guard let button = toggleItem?.button else { return }
-        let symbol = isOrganizingMode
-            ? "checkmark.circle.fill"
-            : settings.toggleIconStyle.symbolName(isExpanded: isAnyExpanded)
+        let symbol = settings.toggleIconStyle.symbolName(isExpanded: isAnyExpanded)
         let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
         let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "BarScale")?
             .withSymbolConfiguration(config)
         image?.isTemplate = true
         button.image = image
-        button.toolTip = isOrganizingMode
-            ? "整理模式：按住 ⌘ 拖动「|」或「⋮」界线后，点击此处完成并收起"
-            : "BarScale：点击或悬停展开折叠区，Option+点击显示永久隐藏区，右键打开菜单"
+
+        let hiddenCount = settings.bundleIdentifiers(in: .hidden).count
+        let alwaysCount = settings.bundleIdentifiers(in: .alwaysHidden).count
+        button.toolTip = "BarScale（折叠区 \(hiddenCount) · 永久隐藏 \(alwaysCount)）：点击/悬停展开，Option+点击查看永久隐藏，右键打开菜单"
     }
 
     public func setHiddenExpanded(_ expanded: Bool) {
-        isOrganizingMode = false
         isHiddenExpanded = expanded
         if !expanded {
             isAlwaysHiddenExpanded = false
         }
-        applyCurrentState()
+        applyVisibilityPolicy()
+        updateToggleIcon()
     }
 
     public func setAlwaysHiddenExpanded(_ expanded: Bool) {
-        guard settings.enableAlwaysHiddenSection else {
-            setHiddenExpanded(expanded)
-            return
-        }
-        isOrganizingMode = false
         isAlwaysHiddenExpanded = expanded
         if expanded {
             isHiddenExpanded = true
         }
-        applyCurrentState()
-    }
-
-    public func setOrganizingMode(_ enabled: Bool) {
-        isOrganizingMode = enabled
-        isHiddenExpanded = enabled
-        isAlwaysHiddenExpanded = enabled && settings.enableAlwaysHiddenSection
-        applyCurrentState()
+        applyVisibilityPolicy()
+        updateToggleIcon()
     }
 
     public func collapseAll() {
-        isOrganizingMode = false
         isHiddenExpanded = false
         isAlwaysHiddenExpanded = false
-        applyCurrentState()
-    }
-
-    /// 刷新实时健康校验（例如用户刚完成 ⌘+拖动）
-    public func refreshLayoutHealth() {
-        layoutHealth = evaluateLayoutHealth()
-    }
-
-    /// 根据所有已连接屏幕宽度与系统版本计算单块安全折叠宽度：
-    /// - macOS 15（major < 26）：直接使用 `10_000pt`
-    /// - macOS 26/27+：严格取所有已连接屏幕最小宽度的 46%（严格 < 50% 上限），兼顾刘海屏与外接屏
-    nonisolated public static func collapseBlockLength(
-        forScreenWidths widths: [CGFloat],
-        macOSMajorVersion: Int = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
-    ) -> CGFloat {
-        if macOSMajorVersion < 26 {
-            return legacyCollapseLength
-        }
-        let minWidth = widths.filter { $0 > 0 }.min() ?? 1440
-        return max(420, floor(minWidth * 0.46))
-    }
-
-    /// 是否需要 macOS 26/27+ 辅助占位块协同覆盖超宽屏短菜单场景
-    nonisolated public static func usesSplitOverflowHelper(
-        macOSMajorVersion: Int = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
-    ) -> Bool {
-        macOSMajorVersion >= 26
-    }
-
-    public func applyCurrentState() {
-        guard toggleItem != nil, hiddenDividerItem != nil, hiddenOverflowItem != nil else { return }
-
+        applyVisibilityPolicy()
         updateToggleIcon()
+    }
 
-        let screenWidths = NSScreen.screens.map(\.frame.width)
-        let blockWidth = Self.collapseBlockLength(forScreenWidths: screenWidths)
-        let useOverflowHelper = Self.usesSplitOverflowHelper()
+    /// 供应用启动/退出事件触发，确保新打开的未归类应用始终立即可见，已归类应用按分区生效
+    public func refreshVisibilityPolicy() {
+        applyVisibilityPolicy()
+        updateToggleIcon()
+    }
 
-        // 1. 整理模式：同时展示清晰的 `|` 与 `⋮`，隐藏辅助占位块（0px 缝隙）
-        if isOrganizingMode {
-            hiddenOverflowItem.isVisible = false
-            hiddenDividerItem.isVisible = true
-            hiddenDividerItem.length = Self.organizingDividerLength
-            if let btn = hiddenDividerItem.button {
-                btn.isEnabled = false
-                btn.title = ""
-                btn.image = Self.makeVerticalDividerImage(bold: true)
-                btn.alphaValue = 1.0
-            }
-
-            if let alwaysOverflow = alwaysOverflowItem, let alwaysDivider = alwaysDividerItem {
-                alwaysOverflow.isVisible = false
-                alwaysDivider.isVisible = true
-                alwaysDivider.length = Self.organizingDividerLength
-                if let btn = alwaysDivider.button {
-                    btn.isEnabled = false
-                    btn.title = ""
-                    btn.image = Self.makeAlwaysHiddenDividerImage(bold: true)
-                    btn.alphaValue = 1.0
-                }
-            }
-
-            layoutHealth = evaluateLayoutHealth()
-            return
+    /// 纯函数计算当前应放行显示的 Bundle ID 集合（返回 `nil` 表示无需隐藏任何图标，直接释放系统 Assertion）
+    nonisolated public static func computeAllowedBundleIdentifiers(
+        runningBundleIDs: Set<String>,
+        ownBundleID: String,
+        hiddenBundles: Set<String>,
+        alwaysHiddenBundles: Set<String>,
+        isHiddenExpanded: Bool,
+        isAlwaysHiddenExpanded: Bool
+    ) -> Set<String>? {
+        if isAlwaysHiddenExpanded {
+            return nil
         }
 
-        // 2. 折叠区控制
+        let bundlesToHide: Set<String>
         if isHiddenExpanded {
-            hiddenOverflowItem.isVisible = false
-            hiddenDividerItem.isVisible = true
-            hiddenDividerItem.length = Self.expandedDividerLength
-            if let btn = hiddenDividerItem.button {
-                btn.isEnabled = false
-                btn.title = ""
-                btn.image = Self.makeVerticalDividerImage(bold: false)
-                btn.alphaValue = 0.55
-            }
-        } else if isItemMisplacedRightOf(hiddenDividerItem, reference: toggleItem) {
-            // 保护：绝不让 `|` 在 `<` 右侧时展开大宽把 `<` 自己吞掉
-            layoutHealth = .hiddenDividerRightOfToggle
-            hiddenOverflowItem.isVisible = false
-            hiddenDividerItem.isVisible = true
-            hiddenDividerItem.length = Self.expandedDividerLength
-            if let btn = hiddenDividerItem.button {
-                btn.isEnabled = false
-                btn.title = ""
-                btn.image = Self.makeVerticalDividerImage(bold: true)
-                btn.alphaValue = 0.85
-            }
-            return
+            bundlesToHide = alwaysHiddenBundles
         } else {
-            hiddenDividerItem.isVisible = true
-            hiddenDividerItem.length = blockWidth
-            if let btn = hiddenDividerItem.button {
-                btn.isEnabled = false
-                btn.title = ""
-                btn.image = nil
-                btn.alphaValue = 0.0
-            }
-
-            // 仅当辅助块仍在 `|` 左侧（未被用户单独拖开）且在 macOS 26+ 时启用协同覆盖
-            if useOverflowHelper && !isItemMisplacedRightOf(hiddenOverflowItem, reference: hiddenDividerItem) {
-                hiddenOverflowItem.length = blockWidth
-                hiddenOverflowItem.isVisible = true
-            } else {
-                hiddenOverflowItem.isVisible = false
-            }
+            bundlesToHide = hiddenBundles.union(alwaysHiddenBundles)
         }
 
-        // 3. 永久隐藏区控制
-        if let alwaysOverflow = alwaysOverflowItem, let alwaysDivider = alwaysDividerItem {
-            if isAlwaysHiddenExpanded {
-                alwaysOverflow.isVisible = false
-                alwaysDivider.isVisible = true
-                alwaysDivider.length = Self.expandedDividerLength
-                if let btn = alwaysDivider.button {
-                    btn.isEnabled = false
-                    btn.title = ""
-                    btn.image = Self.makeAlwaysHiddenDividerImage(bold: false)
-                    btn.alphaValue = 0.55
-                }
-            } else if isHiddenExpanded {
-                if isItemMisplacedRightOf(alwaysDivider, reference: toggleItem) ||
-                   isItemMisplacedRightOf(alwaysDivider, reference: hiddenDividerItem) {
-                    layoutHealth = .alwaysDividerRightOfHidden
-                    alwaysOverflow.isVisible = false
-                    alwaysDivider.isVisible = true
-                    alwaysDivider.length = Self.expandedDividerLength
-                    if let btn = alwaysDivider.button {
-                        btn.isEnabled = false
-                        btn.title = ""
-                        btn.image = Self.makeAlwaysHiddenDividerImage(bold: true)
-                        btn.alphaValue = 0.85
-                    }
-                    return
-                } else {
-                    alwaysDivider.isVisible = true
-                    alwaysDivider.length = blockWidth
-                    if let btn = alwaysDivider.button {
-                        btn.isEnabled = false
-                        btn.title = ""
-                        btn.image = nil
-                        btn.alphaValue = 0.0
-                    }
-                    if useOverflowHelper && !isItemMisplacedRightOf(alwaysOverflow, reference: alwaysDivider) {
-                        alwaysOverflow.length = blockWidth
-                        alwaysOverflow.isVisible = true
-                    } else {
-                        alwaysOverflow.isVisible = false
-                    }
-                }
-            } else {
-                // 折叠区已整体收起时，永久隐藏界线恢复紧凑宽度并隐藏辅助块，避免叠加干扰
-                alwaysOverflow.isVisible = false
-                alwaysDivider.isVisible = true
-                alwaysDivider.length = Self.expandedDividerLength
-                if let btn = alwaysDivider.button {
-                    btn.isEnabled = false
-                    btn.title = ""
-                    btn.image = nil
-                    btn.alphaValue = 0.0
-                }
-            }
+        // 若当前状态下没有任何图标需要隐藏，直接释放 Assertion，零系统开销
+        if bundlesToHide.isEmpty {
+            return nil
         }
 
-        layoutHealth = evaluateLayoutHealth()
+        var allowed = runningBundleIDs
+        allowed.insert(ownBundleID)
+        allowed.subtract(bundlesToHide)
+        // 绝不允许隐藏 BarScale 自身主按钮
+        allowed.insert(ownBundleID)
+        return allowed
     }
 
-    private func evaluateLayoutHealth() -> MenuBarLayoutHealth {
-        guard toggleItem != nil, hiddenDividerItem != nil else { return .healthy }
-        if isItemMisplacedRightOf(hiddenDividerItem, reference: toggleItem) {
-            return .hiddenDividerRightOfToggle
-        }
-        if let alwaysDivider = alwaysDividerItem,
-           isItemMisplacedRightOf(alwaysDivider, reference: hiddenDividerItem) ||
-           isItemMisplacedRightOf(alwaysDivider, reference: toggleItem) {
-            return .alwaysDividerRightOfHidden
-        }
-        return .healthy
+    private func applyVisibilityPolicy() {
+        let ownBundleID = Bundle.main.bundleIdentifier ?? "com.barscale.app"
+        let runningBundleIDs = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
+        let hiddenBundles = settings.bundleIdentifiers(in: .hidden)
+        let alwaysHiddenBundles = settings.bundleIdentifiers(in: .alwaysHidden)
+
+        let allowed = Self.computeAllowedBundleIdentifiers(
+            runningBundleIDs: runningBundleIDs,
+            ownBundleID: ownBundleID,
+            hiddenBundles: hiddenBundles,
+            alwaysHiddenBundles: alwaysHiddenBundles,
+            isHiddenExpanded: isHiddenExpanded,
+            isAlwaysHiddenExpanded: isAlwaysHiddenExpanded
+        )
+
+        assertionEngine.applyAllowedBundles(allowed)
     }
 
-    /// 仅在两个 item 当前均为窄宽且可见时判断相对左右顺序，避免屏外或展开大宽坐标误判
-    private func isItemMisplacedRightOf(_ candidate: NSStatusItem, reference: NSStatusItem) -> Bool {
-        guard candidate.isVisible,
-              reference.isVisible,
-              let refWin = reference.button?.window,
-              let candWin = candidate.button?.window,
-              refWin.occlusionState.contains(.visible),
-              candWin.occlusionState.contains(.visible)
-        else {
-            return false
-        }
-        let refFrame = refWin.frame
-        let candFrame = candWin.frame
-        guard refFrame.width > 0, refFrame.width < 120,
-              candFrame.width > 0, candFrame.width < 120
-        else {
-            return false
-        }
-        return candFrame.minX > refFrame.maxX - 2
-    }
+    // MARK: - 多屏精准坐标与 Hover 命中检测
 
-    // MARK: - 多屏精准坐标与 Hover 命中检测（零权限）
-
-    /// 计算 `<` 主按钮在所有已连接显示器顶部菜单栏上的投影命中区域（含水平容错边）
     public func toggleHitRectsOnAllScreens(horizontalPadding: CGFloat = 8) -> [NSRect] {
         guard let win = toggleItem?.button?.window,
               let hostScreen = win.screen ?? NSScreen.main ?? NSScreen.screens.first
@@ -633,10 +247,8 @@ public final class StatusBarController: NSObject, ObservableObject {
         return false
     }
 
-    /// 计算任意显示器的真实菜单栏高度（兼容副屏 visibleFrame.maxY == frame.maxY 的情况）
     nonisolated public static func menuBarHeight(frame: NSRect, visibleFrame: NSRect) -> CGFloat {
-        let inferred = frame.maxY - visibleFrame.maxY
-        return max(34, inferred)
+        max(34, frame.maxY - visibleFrame.maxY)
     }
 
     // MARK: - 点击与右键菜单
@@ -652,20 +264,8 @@ public final class StatusBarController: NSObject, ObservableObject {
             return
         }
 
-        if isOrganizingMode {
-            onToggleOrganizeRequested?()
-            return
-        }
-
-        if event.modifierFlags.contains(.option), settings.enableAlwaysHiddenSection {
+        if event.modifierFlags.contains(.option) {
             onToggleAlwaysHiddenRequested?()
-            return
-        }
-
-        // 若界线错位导致无法收起，点击时主动弹出右键菜单提示一键修复，绝不静默失灵
-        if !isAnyExpanded && evaluateLayoutHealth() == .hiddenDividerRightOfToggle {
-            layoutHealth = .hiddenDividerRightOfToggle
-            showContextMenu(relativeTo: sender)
             return
         }
 
@@ -674,34 +274,22 @@ public final class StatusBarController: NSObject, ObservableObject {
 
     private func showContextMenu(relativeTo button: NSStatusBarButton) {
         let menu = NSMenu()
+        let hiddenCount = settings.bundleIdentifiers(in: .hidden).count
+        let alwaysCount = settings.bundleIdentifiers(in: .alwaysHidden).count
 
-        if !layoutHealth.isHealthy {
-            let fixItem = NSMenuItem(
-                title: "⚠️ 修复界线顺序（一键重置位置）",
-                action: #selector(menuResetDividers),
-                keyEquivalent: ""
-            )
-            fixItem.target = self
-            menu.addItem(fixItem)
-            menu.addItem(.separator())
-        }
-
-        let toggleTitle = isAnyExpanded ? "收起折叠区" : "展开折叠区"
+        let toggleTitle = isAnyExpanded
+            ? "收起折叠区"
+            : (hiddenCount > 0 ? "展开折叠区（\(hiddenCount)）" : "展开折叠区")
         let toggleMenuItem = NSMenuItem(title: toggleTitle, action: #selector(menuToggleHidden), keyEquivalent: "")
         toggleMenuItem.target = self
         menu.addItem(toggleMenuItem)
 
-        if settings.enableAlwaysHiddenSection {
-            let alwaysTitle = isAlwaysHiddenExpanded ? "收起永久隐藏区" : "显示永久隐藏区（Option+点击）"
-            let alwaysMenuItem = NSMenuItem(title: alwaysTitle, action: #selector(menuToggleAlwaysHidden), keyEquivalent: "")
-            alwaysMenuItem.target = self
-            menu.addItem(alwaysMenuItem)
-        }
-
-        let organizeTitle = isOrganizingMode ? "完成整理并收起" : "展开界线以便 ⌘+拖动整理"
-        let organizeMenuItem = NSMenuItem(title: organizeTitle, action: #selector(menuToggleOrganize), keyEquivalent: "")
-        organizeMenuItem.target = self
-        menu.addItem(organizeMenuItem)
+        let alwaysTitle = isAlwaysHiddenExpanded
+            ? "收起永久隐藏区"
+            : (alwaysCount > 0 ? "显示永久隐藏区（\(alwaysCount) · Option+点击）" : "显示永久隐藏区（Option+点击）")
+        let alwaysMenuItem = NSMenuItem(title: alwaysTitle, action: #selector(menuToggleAlwaysHidden), keyEquivalent: "")
+        alwaysMenuItem.target = self
+        menu.addItem(alwaysMenuItem)
 
         menu.addItem(.separator())
 
@@ -719,13 +307,12 @@ public final class StatusBarController: NSObject, ObservableObject {
 
         let spacingParent = NSMenuItem(title: "菜单栏图标间距", action: nil, keyEquivalent: "")
         let spacingSubmenu = NSMenu()
-        let presets: [(String, Int)] = [
+        for (title, tag) in [
             ("超紧凑（2pt · 容纳最多）", 0),
             ("紧凑（4pt · 推荐刘海屏）", 1),
             ("均衡（8pt）", 2),
             ("恢复系统默认", 3)
-        ]
-        for (title, tag) in presets {
+        ] {
             let item = NSMenuItem(title: title, action: #selector(menuApplySpacingPreset(_:)), keyEquivalent: "")
             item.target = self
             item.tag = tag
@@ -741,11 +328,7 @@ public final class StatusBarController: NSObject, ObservableObject {
 
         menu.addItem(.separator())
 
-        let resetItem = NSMenuItem(title: "重置界线位置", action: #selector(menuResetDividers), keyEquivalent: "")
-        resetItem.target = self
-        menu.addItem(resetItem)
-
-        let settingsItem = NSMenuItem(title: "打开 BarScale 设置…", action: #selector(menuOpenSettings), keyEquivalent: ",")
+        let settingsItem = NSMenuItem(title: "管理菜单栏图标与设置…", action: #selector(menuOpenMainWindow), keyEquivalent: ",")
         settingsItem.target = self
         menu.addItem(settingsItem)
 
@@ -762,8 +345,6 @@ public final class StatusBarController: NSObject, ObservableObject {
 
     @objc private func menuToggleHidden() { onToggleHiddenRequested?() }
     @objc private func menuToggleAlwaysHidden() { onToggleAlwaysHiddenRequested?() }
-    @objc private func menuToggleOrganize() { onToggleOrganizeRequested?() }
-    @objc private func menuResetDividers() { onResetDividersRequested?() }
 
     @objc private func menuSelectTriggerMode(_ sender: NSMenuItem) {
         if let raw = sender.representedObject as? String,
@@ -784,7 +365,7 @@ public final class StatusBarController: NSObject, ObservableObject {
     }
 
     @objc private func menuToggleDock() { onToggleDockVisibilityRequested?() }
-    @objc private func menuOpenSettings() { onOpenSettingsRequested?() }
+    @objc private func menuOpenMainWindow() { onOpenMainWindowRequested?() }
 
     @objc private func menuQuit() {
         NSApp.terminate(nil)

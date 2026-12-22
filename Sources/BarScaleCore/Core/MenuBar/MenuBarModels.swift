@@ -1,5 +1,66 @@
 import Foundation
 
+/// 菜单栏三分区定义
+public enum MenuBarSection: String, CaseIterable, Codable, Sendable, Identifiable {
+    case alwaysVisible
+    case hidden
+    case alwaysHidden
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .alwaysVisible: return "常驻区"
+        case .hidden: return "折叠区"
+        case .alwaysHidden: return "永久隐藏区"
+        }
+    }
+
+    public var shortLabel: String {
+        switch self {
+        case .alwaysVisible: return "常驻"
+        case .hidden: return "折叠"
+        case .alwaysHidden: return "隐藏"
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .alwaysVisible: return "始终在顶部菜单栏显示"
+        case .hidden: return "平时收起，点击或悬停「<」时展开"
+        case .alwaysHidden: return "深度隐藏，仅按住 Option 点击「<」或用快捷键时显示"
+        }
+    }
+}
+
+/// 扫描到的运行中菜单栏应用条目
+public struct MenuBarAppEntry: Identifiable, Equatable, Hashable, Sendable {
+    public let bundleIdentifier: String
+    public let displayName: String
+    public let processName: String
+    public let bundlePath: String?
+    public let menuBarOrder: Double
+    public let isSystemItem: Bool
+
+    public var id: String { bundleIdentifier }
+
+    public init(
+        bundleIdentifier: String,
+        displayName: String,
+        processName: String,
+        bundlePath: String?,
+        menuBarOrder: Double,
+        isSystemItem: Bool = false
+    ) {
+        self.bundleIdentifier = bundleIdentifier
+        self.displayName = displayName
+        self.processName = processName
+        self.bundlePath = bundlePath
+        self.menuBarOrder = menuBarOrder
+        self.isSystemItem = isSystemItem
+    }
+}
+
 /// 展开折叠图标的触发方式
 public enum ExpandTriggerMode: String, CaseIterable, Codable, Sendable, Identifiable {
     case click
@@ -21,9 +82,9 @@ public enum ExpandTriggerMode: String, CaseIterable, Codable, Sendable, Identifi
         case .click:
             return "左键点击菜单栏「<」图标展开或收起折叠区，鼠标划过顶部不会误触发。"
         case .hover:
-            return "鼠标悬停在「<」图标上自动展开折叠区，移离菜单栏后自动收起（仍支持点击手动切换）。"
+            return "鼠标悬停在「<」图标上自动展开折叠区，移离菜单栏后平滑收起（同时支持点击手动切换）。"
         case .clickAndHover:
-            return "悬停「<」自动预览并移出收起，点击「<」则固定展开直至再次点击或切出。"
+            return "悬停「<」自动展开并移出收起，点击「<」则保持展开直至再次点击或切出。"
         }
     }
 
@@ -64,28 +125,6 @@ public enum ToggleIconStyle: String, CaseIterable, Codable, Sendable, Identifiab
             return isExpanded ? "line.diagonal" : "line.3.horizontal.decrease"
         case .bar:
             return isExpanded ? "sidebar.right" : "sidebar.left"
-        }
-    }
-}
-
-/// 菜单栏分隔符实时排列健康状态（零权限读取自身 NSStatusItem 坐标）
-public enum MenuBarLayoutHealth: Equatable, Sendable {
-    case healthy
-    case hiddenDividerRightOfToggle
-    case alwaysDividerRightOfHidden
-
-    public var isHealthy: Bool {
-        self == .healthy
-    }
-
-    public var warningMessage: String? {
-        switch self {
-        case .healthy:
-            return nil
-        case .hiddenDividerRightOfToggle:
-            return "检测到折叠界线「|」在「<」主按钮右侧，已暂停折叠以免隐藏主按钮。按住 ⌘ 将「|」拖回「<」左侧，或点击「重置界线位置」。"
-        case .alwaysDividerRightOfHidden:
-            return "检测到永久隐藏界线「⋮」在「|」右侧，建议按住 ⌘ 将「⋮」拖到「|」左侧，或点击「重置界线位置」。"
         }
     }
 }
