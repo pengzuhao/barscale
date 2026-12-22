@@ -30,7 +30,5 @@
     <true/>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
-    <key>NSScreenCaptureUsageDescription</key>
-    <string>BarScale 需要屏幕录制权限以截取并渲染被折叠/溢出的菜单栏图标到第二行悬浮栏和设置页。</string>
 </dict>
 </plist>

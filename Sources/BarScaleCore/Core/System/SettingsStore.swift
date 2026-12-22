@@ -10,7 +10,6 @@ public final class SettingsStore: ObservableObject {
     private enum Keys {
         static let showInDock = "barscale.showInDock"
         static let expandTriggerMode = "barscale.expandTriggerMode"
-        static let expansionMode = "barscale.expansionMode"
         static let toggleIconStyle = "barscale.toggleIconStyle"
         static let hoverDelaySeconds = "barscale.hoverDelaySeconds"
         static let hoverLeaveHideDelaySeconds = "barscale.hoverLeaveHideDelaySeconds"
@@ -19,11 +18,11 @@ public final class SettingsStore: ObservableObject {
         static let rehideOnOutsideClick = "barscale.rehideOnOutsideClick"
         static let rehideOnAppSwitch = "barscale.rehideOnAppSwitch"
         static let toggleHiddenHotkey = "barscale.hotkey.toggleHidden"
-        static let quickSearchHotkey = "barscale.hotkey.quickSearch"
         static let toggleAlwaysHiddenHotkey = "barscale.hotkey.toggleAlwaysHidden"
+        static let toggleEditLayoutHotkey = "barscale.hotkey.toggleEditLayout"
     }
 
-    /// true = 前台模式（显示程序坞 Dock 图标）；false = 后台模式（隐藏程序坞图标，仅菜单栏运行）
+    /// true = 前台模式（显示程序坞 Dock 图标）；false = 后台模式（隐藏程序坞图标，仅菜单栏常驻）
     @Published public var showInDock: Bool {
         didSet { defaults.set(showInDock, forKey: Keys.showInDock) }
     }
@@ -31,10 +30,6 @@ public final class SettingsStore: ObservableObject {
     /// 折叠图标展开触发方式：仅点击 / 悬停 / 点击 + 悬停
     @Published public var expandTriggerMode: ExpandTriggerMode {
         didSet { defaults.set(expandTriggerMode.rawValue, forKey: Keys.expandTriggerMode) }
-    }
-
-    @Published public var expansionMode: ExpansionMode {
-        didSet { defaults.set(expansionMode.rawValue, forKey: Keys.expansionMode) }
     }
 
     @Published public var toggleIconStyle: ToggleIconStyle {
@@ -70,14 +65,14 @@ public final class SettingsStore: ObservableObject {
         didSet { Self.saveCodable(toggleHiddenHotkey, forKey: Keys.toggleHiddenHotkey, in: defaults) }
     }
 
-    /// 默认 ⇧⌘K (keyCode 40 = K, cmd+shift = 0x0300)
-    @Published public var quickSearchHotkey: HotkeyBinding {
-        didSet { Self.saveCodable(quickSearchHotkey, forKey: Keys.quickSearchHotkey, in: defaults) }
-    }
-
-    /// 默认 ⌥⇧⌘B（默认关闭，按需启用）
+    /// 默认 ⌥⇧⌘B（默认关闭，按需开启）
     @Published public var toggleAlwaysHiddenHotkey: HotkeyBinding {
         didSet { Self.saveCodable(toggleAlwaysHiddenHotkey, forKey: Keys.toggleAlwaysHiddenHotkey, in: defaults) }
+    }
+
+    /// 默认 ⇧⌘E（编辑布局模式，默认关闭，按需开启）
+    @Published public var toggleEditLayoutHotkey: HotkeyBinding {
+        didSet { Self.saveCodable(toggleEditLayoutHotkey, forKey: Keys.toggleEditLayoutHotkey, in: defaults) }
     }
 
     public init(defaults: UserDefaults = .standard) {
@@ -90,13 +85,6 @@ public final class SettingsStore: ObservableObject {
             self.expandTriggerMode = mode
         } else {
             self.expandTriggerMode = .clickAndHover
-        }
-
-        if let raw = defaults.string(forKey: Keys.expansionMode),
-           let mode = ExpansionMode(rawValue: raw) {
-            self.expansionMode = mode
-        } else {
-            self.expansionMode = .auto
         }
 
         if let raw = defaults.string(forKey: Keys.toggleIconStyle),
@@ -115,10 +103,10 @@ public final class SettingsStore: ObservableObject {
 
         self.toggleHiddenHotkey = Self.loadCodable(forKey: Keys.toggleHiddenHotkey, in: defaults)
             ?? HotkeyBinding(keyCode: 11, carbonModifiers: 0x0300, isEnabled: true)
-        self.quickSearchHotkey = Self.loadCodable(forKey: Keys.quickSearchHotkey, in: defaults)
-            ?? HotkeyBinding(keyCode: 40, carbonModifiers: 0x0300, isEnabled: true)
         self.toggleAlwaysHiddenHotkey = Self.loadCodable(forKey: Keys.toggleAlwaysHiddenHotkey, in: defaults)
             ?? HotkeyBinding(keyCode: 11, carbonModifiers: 0x0B00, isEnabled: false)
+        self.toggleEditLayoutHotkey = Self.loadCodable(forKey: Keys.toggleEditLayoutHotkey, in: defaults)
+            ?? HotkeyBinding(keyCode: 14, carbonModifiers: 0x0300, isEnabled: false)
     }
 
     private static func saveCodable<T: Encodable>(_ value: T, forKey key: String, in defaults: UserDefaults) {

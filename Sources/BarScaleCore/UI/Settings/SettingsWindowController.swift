@@ -4,19 +4,17 @@ import SwiftUI
 public enum SettingsTab: String, CaseIterable, Identifiable {
     case general = "通用"
     case layout = "布局整理"
-    case hotkeys = "快捷键"
     case spacing = "间距压缩"
-    case permissions = "权限状态"
+    case hotkeys = "快捷键"
 
     public var id: String { rawValue }
 
     public var symbolName: String {
         switch self {
         case .general: return "slider.horizontal.3"
-        case .layout: return "square.grid.3x1.below.line.grid.1x2"
-        case .hotkeys: return "command"
+        case .layout: return "menubar.rectangle"
         case .spacing: return "arrow.left.and.right"
-        case .permissions: return "checkmark.shield"
+        case .hotkeys: return "command"
         }
     }
 }
@@ -24,61 +22,25 @@ public enum SettingsTab: String, CaseIterable, Identifiable {
 @MainActor
 public final class SettingsViewModel: ObservableObject {
     @Published public var selectedTab: SettingsTab = .general
-    @Published public var items: [MenuBarItemInfo] = []
-    @Published public var images: [CGWindowID: NSImage] = [:]
-    @Published public var isRefreshingLayout: Bool = false
-    @Published public var layoutStatusMessage: String?
-    @Published public var layoutErrorMessage: String?
 
     public let settings: SettingsStore
-    public let permissions: PermissionManager
+    public let statusBar: StatusBarController
     public let spacing: MenuBarSpacingManager
     public let launchAtLogin: LaunchAtLoginManager
 
-    public var onRefreshLayout: (() async -> Void)?
-    public var onMoveItem: ((MenuBarItemInfo, MenuBarSection) async -> Result<Void, Error>)?
+    public var onToggleEditLayout: (() -> Void)?
+    public var onResetDividers: (() -> Void)?
 
     public init(
         settings: SettingsStore,
-        permissions: PermissionManager,
+        statusBar: StatusBarController,
         spacing: MenuBarSpacingManager,
         launchAtLogin: LaunchAtLoginManager
     ) {
         self.settings = settings
-        self.permissions = permissions
+        self.statusBar = statusBar
         self.spacing = spacing
         self.launchAtLogin = launchAtLogin
-    }
-
-    public func items(in section: MenuBarSection) -> [MenuBarItemInfo] {
-        items.filter { $0.section == section }
-    }
-
-    public func triggerRefresh() {
-        Task {
-            isRefreshingLayout = true
-            layoutErrorMessage = nil
-            await onRefreshLayout?()
-            isRefreshingLayout = false
-        }
-    }
-
-    public func move(item: MenuBarItemInfo, to section: MenuBarSection) {
-        guard item.section != section else { return }
-        Task {
-            layoutErrorMessage = nil
-            layoutStatusMessage = "正在移动「\(item.displayTitle)」到\(section.displayName)…"
-            if let result = await onMoveItem?(item, section) {
-                switch result {
-                case .success:
-                    layoutStatusMessage = "已将「\(item.displayTitle)」移至\(section.displayName)。"
-                    await onRefreshLayout?()
-                case .failure(let error):
-                    layoutStatusMessage = nil
-                    layoutErrorMessage = error.localizedDescription
-                }
-            }
-        }
     }
 }
 
@@ -94,17 +56,12 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate {
 
     public func show(tab: SettingsTab = .general) {
         viewModel.selectedTab = tab
-        viewModel.permissions.refresh()
-        viewModel.permissions.startPolling()
         viewModel.launchAtLogin.refresh()
         viewModel.spacing.reloadFromSystem()
 
         if let existing = window {
             NSApp.activate(ignoringOtherApps: true)
             existing.makeKeyAndOrderFront(nil)
-            if tab == .layout {
-                viewModel.triggerRefresh()
-            }
             return
         }
 
@@ -112,13 +69,13 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate {
         let hosting = NSHostingController(rootView: rootView)
 
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 740, height: 540),
+            contentRect: NSRect(x: 0, y: 0, width: 720, height: 520),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
         win.title = "BarScale"
-        win.minSize = NSSize(width: 660, height: 460)
+        win.minSize = NSSize(width: 640, height: 440)
         win.contentViewController = hosting
         win.center()
         win.isReleasedWhenClosed = false
@@ -127,14 +84,6 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate {
         self.window = win
         NSApp.activate(ignoringOtherApps: true)
         win.makeKeyAndOrderFront(nil)
-
-        if tab == .layout {
-            viewModel.triggerRefresh()
-        }
-    }
-
-    public func windowWillClose(_ notification: Notification) {
-        viewModel.permissions.stopPolling()
     }
 }
 
@@ -148,33 +97,28 @@ private struct SettingsRootView: View {
                     .tag(tab)
             }
             .listStyle(.sidebar)
-            .navigationSplitViewColumnWidth(min: 150, ideal: 168, max: 200)
+            .navigationSplitViewColumnWidth(min: 146, ideal: 162, max: 192)
         } detail: {
             Group {
                 switch viewModel.selectedTab {
                 case .general:
                     GeneralSettingsTab(
                         settings: viewModel.settings,
-                        launchAtLogin: viewModel.launchAtLogin,
-                        permissions: viewModel.permissions,
-                        onOpenPermissions: { viewModel.selectedTab = .permissions }
+                        launchAtLogin: viewModel.launchAtLogin
                     )
                 case .layout:
-                    LayoutSettingsTab(viewModel: viewModel)
-                case .hotkeys:
-                    HotkeysSettingsTab(settings: viewModel.settings)
+                    LayoutGuideTab(
+                        statusBar: viewModel.statusBar,
+                        onToggleEditLayout: { viewModel.onToggleEditLayout?() },
+                        onResetDividers: { viewModel.onResetDividers?() }
+                    )
                 case .spacing:
                     SpacingSettingsTab(spacing: viewModel.spacing)
-                case .permissions:
-                    PermissionsSettingsTab(permissions: viewModel.permissions)
+                case .hotkeys:
+                    HotkeysSettingsTab(settings: viewModel.settings)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        }
-        .onChange(of: viewModel.selectedTab) { _, newTab in
-            if newTab == .layout {
-                viewModel.triggerRefresh()
-            }
         }
     }
 }
@@ -184,26 +128,9 @@ private struct SettingsRootView: View {
 private struct GeneralSettingsTab: View {
     @ObservedObject var settings: SettingsStore
     @ObservedObject var launchAtLogin: LaunchAtLoginManager
-    @ObservedObject var permissions: PermissionManager
-    let onOpenPermissions: () -> Void
 
     var body: some View {
         Form {
-            if !permissions.hasAccessibility || !permissions.hasScreenRecording {
-                Section {
-                    HStack {
-                        Image(systemName: "info.circle.fill")
-                            .foregroundStyle(.orange)
-                        Text("授予「辅助功能」与「屏幕录制」权限后，可解锁完整第二行悬浮栏、点击代理与可视化拖拽整理。")
-                            .font(.system(size: 12))
-                        Spacer()
-                        Button("查看权限") {
-                            onOpenPermissions()
-                        }
-                    }
-                }
-            }
-
             Section("运行模式与程序坞") {
                 Toggle("在程序坞（Dock）显示图标（前台模式）", isOn: $settings.showInDock)
                 Text(
@@ -248,7 +175,7 @@ private struct GeneralSettingsTab: View {
                     }
 
                     HStack {
-                        Text("移出区域后收起延迟")
+                        Text("移出菜单栏后收起延迟")
                         Slider(value: $settings.hoverLeaveHideDelaySeconds, in: 0.15...1.5, step: 0.05)
                         Text(String(format: "%.2f 秒", settings.hoverLeaveHideDelaySeconds))
                             .monospacedDigit()
@@ -257,23 +184,15 @@ private struct GeneralSettingsTab: View {
                 }
             }
 
-            Section("展示策略与外观") {
-                Picker("折叠区展开方式", selection: $settings.expansionMode) {
-                    ForEach(ExpansionMode.allCases) { mode in
-                        Text(mode.displayName).tag(mode)
-                    }
-                }
-
+            Section("外观与自动收起") {
                 Picker("折叠按钮图标样式", selection: $settings.toggleIconStyle) {
                     ForEach(ToggleIconStyle.allCases) { style in
                         Label(style.displayName, systemImage: style.symbolName(isExpanded: false))
                             .tag(style)
                     }
                 }
-            }
 
-            Section("自动收起") {
-                Toggle("点击其他区域自动收起", isOn: $settings.rehideOnOutsideClick)
+                Toggle("点击菜单栏以外区域自动收起", isOn: $settings.rehideOnOutsideClick)
                 Toggle("切换前台应用时自动收起", isOn: $settings.rehideOnAppSwitch)
                 Toggle("空闲超时自动收起", isOn: $settings.autoRehideEnabled)
                 if settings.autoRehideEnabled {
@@ -291,255 +210,136 @@ private struct GeneralSettingsTab: View {
     }
 }
 
-// MARK: - 2. 布局整理（三栏可视化拖拽）
+// MARK: - 2. 布局整理（零权限原生编辑模式）
 
-private struct LayoutSettingsTab: View {
-    @ObservedObject var viewModel: SettingsViewModel
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("菜单栏三区布局整理")
-                        .font(.headline)
-                    Text("拖拽下方图标卡片到目标分区，或直接使用右侧快捷按钮跨区；日常也随时支持系统原生 ⌘+拖拽。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button {
-                    viewModel.triggerRefresh()
-                } label: {
-                    Label(viewModel.isRefreshingLayout ? "扫描中…" : "重新扫描", systemImage: "arrow.clockwise")
-                }
-                .disabled(viewModel.isRefreshingLayout)
-            }
-
-            if let msg = viewModel.layoutStatusMessage {
-                Text(msg)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            if let err = viewModel.layoutErrorMessage {
-                Text(err)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-            }
-
-            ScrollView {
-                VStack(spacing: 12) {
-                    ForEach(MenuBarSection.allCases) { section in
-                        SectionDropBox(
-                            section: section,
-                            items: viewModel.items(in: section),
-                            images: viewModel.images,
-                            onMovePayload: { payload in
-                                guard !payload.isEmpty,
-                                      let found = viewModel.items.first(where: { $0.dragPayload == payload })
-                                else { return }
-                                viewModel.move(item: found, to: section)
-                            },
-                            onQuickMove: { item, target in
-                                viewModel.move(item: item, to: target)
-                            }
-                        )
-                    }
-                }
-            }
-        }
-        .padding(18)
-    }
-}
-
-private struct SectionDropBox: View {
-    let section: MenuBarSection
-    let items: [MenuBarItemInfo]
-    let images: [CGWindowID: NSImage]
-    let onMovePayload: (String) -> Void
-    let onQuickMove: (MenuBarItemInfo, MenuBarSection) -> Void
-
-    @State private var isTargeted: Bool = false
-
-    private var subtitle: String {
-        switch section {
-        case .visible: return "始终在菜单栏右侧展示"
-        case .hidden: return "默认折叠，点击按钮或快捷键展开（溢出时自动弹第二行悬浮栏）"
-        case .alwaysHidden: return "深度收起，仅 Option+点击折叠按钮或快速搜索时可见"
-        }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(section.displayName)
-                    .font(.system(size: 13, weight: .semibold))
-                Text("(\(items.count))")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Text(subtitle)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-            }
-
-            if items.isEmpty {
-                Text("拖放图标到此区域")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.tertiary)
-                    .frame(maxWidth: .infinity, minHeight: 42)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8)
-                            .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [4]))
-                            .foregroundStyle(Color.primary.opacity(0.15))
-                    )
-            } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 220), spacing: 8)], spacing: 8) {
-                    ForEach(items) { item in
-                        LayoutItemCard(
-                            item: item,
-                            image: images[item.windowID],
-                            onQuickMove: { target in
-                                onQuickMove(item, target)
-                            }
-                        )
-                    }
-                }
-            }
-        }
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 10)
-                .fill(isTargeted ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.035))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .strokeBorder(isTargeted ? Color.accentColor : Color.primary.opacity(0.1), lineWidth: isTargeted ? 1.5 : 0.75)
-        )
-        .dropDestination(for: String.self) { droppedPayloads, _ in
-            guard let first = droppedPayloads.first, !first.isEmpty else { return false }
-            onMovePayload(first)
-            return true
-        } isTargeted: { hovering in
-            isTargeted = hovering
-        }
-    }
-}
-
-private struct LayoutItemCard: View {
-    let item: MenuBarItemInfo
-    let image: NSImage?
-    let onQuickMove: (MenuBarSection) -> Void
-
-    var body: some View {
-        HStack(spacing: 8) {
-            if let image {
-                Image(nsImage: image)
-                    .resizable()
-                    .interpolation(.high)
-                    .aspectRatio(contentMode: .fit)
-                    .frame(width: 20, height: 20)
-            } else {
-                Image(systemName: "app.dashed")
-                    .frame(width: 20, height: 20)
-            }
-
-            Text(item.displayTitle)
-                .font(.system(size: 12))
-                .lineLimit(1)
-
-            Spacer(minLength: 4)
-
-            if item.isImmovableSystemItem {
-                Image(systemName: "lock.fill")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                    .help("系统固定项，不可移动")
-            } else {
-                Menu {
-                    ForEach(MenuBarSection.allCases) { target in
-                        if target != item.section {
-                            Button("移至\(target.displayName)") {
-                                onQuickMove(target)
-                            }
-                        }
-                    }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-            }
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .background(
-            RoundedRectangle(cornerRadius: 7)
-                .fill(Color(nsColor: .controlBackgroundColor))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 7)
-                .strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.75)
-        )
-        .draggable(item.isImmovableSystemItem ? "" : item.dragPayload)
-    }
-}
-
-// MARK: - 3. 快捷键设置
-
-private struct HotkeysSettingsTab: View {
-    @ObservedObject var settings: SettingsStore
+private struct LayoutGuideTab: View {
+    @ObservedObject var statusBar: StatusBarController
+    let onToggleEditLayout: () -> Void
+    let onResetDividers: () -> Void
 
     var body: some View {
         Form {
-            Section("全局快捷键（点击按键框即可重新录制，按 Esc 取消）") {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("展开 / 收起折叠区")
-                        Text("在主菜单栏原地展开或唤出第二行悬浮栏")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    HotkeyRecorderButton(binding: $settings.toggleHiddenHotkey)
-                }
+            Section("零权限原生菜单栏布局整理") {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("无需授予任何系统隐私权限：开启「编辑布局模式」后，顶部菜单栏会亮出两个清晰的分隔符标记并暂停自动收起，按住 ⌘ 直接在顶部菜单栏拖动任意图标即可自由归类。")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(.secondary)
 
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("菜单栏图标快速搜索")
-                        Text("按应用名称搜索任意分区图标并回车直接点击")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                    // 顶部菜单栏三区直观示意条
+                    HStack(spacing: 8) {
+                        ZoneBadge(title: "永久隐藏区", subtitle: "Option+点击展开", tint: .secondary)
+                        DividerPill(symbol: "eye.slash", label: "隐藏界线")
+                        ZoneBadge(title: "折叠区", subtitle: "点击 / Hover 展开", tint: .accentColor)
+                        DividerPill(symbol: "line.vertical", label: "折叠界线")
+                        DividerPill(symbol: "chevron.left", label: "主按钮")
+                        ZoneBadge(title: "常驻区", subtitle: "始终显示", tint: .green)
                     }
-                    Spacer()
-                    HotkeyRecorderButton(binding: $settings.quickSearchHotkey)
-                }
+                    .padding(10)
+                    .frame(maxWidth: .infinity)
+                    .background(
+                        RoundedRectangle(cornerRadius: 9)
+                            .fill(Color.primary.opacity(0.04))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9)
+                            .strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.75)
+                    )
 
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("展开 / 收起永久隐藏区")
-                        Text("等效于按住 Option 点击 BarScale 按钮")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                    HStack(spacing: 12) {
+                        Button {
+                            onToggleEditLayout()
+                        } label: {
+                            Label(
+                                statusBar.isEditLayoutMode ? "完成编辑并收起菜单栏" : "开启编辑布局模式（亮出分隔符）",
+                                systemImage: statusBar.isEditLayoutMode ? "checkmark.circle.fill" : "slider.horizontal.below.rectangle"
+                            )
+                        }
+                        .buttonStyle(.borderedProminent)
+
+                        Button("重置分隔符默认顺序") {
+                            onResetDividers()
+                        }
                     }
-                    Spacer()
-                    HotkeyRecorderButton(binding: $settings.toggleAlwaysHiddenHotkey)
+
+                    if statusBar.isEditLayoutMode {
+                        Text("编辑模式已开启：请看屏幕顶部菜单栏，按住 ⌘ 将图标拖到「|」左侧放入折叠区，或拖到「禁止眼睛」左侧放入永久隐藏区；整理完点击上方按钮或主按钮即可收起。")
+                            .font(.caption)
+                            .foregroundStyle(Color.accentColor)
+                    }
                 }
+                .padding(.vertical, 4)
+            }
+
+            Section("小技巧") {
+                Label("图标过多被刘海遮挡时，可先切到左侧「间距压缩」选「紧凑」，系统菜单栏即可多容纳约 40% 的图标。", systemImage: "lightbulb")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Label("如果不小心按住 ⌘ 把 BarScale 自己的分隔符拖乱了，点击上方「重置分隔符默认顺序」即可一键恢复。", systemImage: "arrow.counterclockwise")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
     }
 }
 
-// MARK: - 4. 系统菜单栏间距压缩
+private struct ZoneBadge: View {
+    let title: String
+    let subtitle: String
+    let tint: Color
+
+    var body: some View {
+        VStack(spacing: 2) {
+            Text(title)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(tint)
+            Text(subtitle)
+                .font(.system(size: 9.5))
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity)
+        .background(
+            RoundedRectangle(cornerRadius: 6)
+                .fill(tint.opacity(0.09))
+        )
+    }
+}
+
+private struct DividerPill: View {
+    let symbol: String
+    let label: String
+
+    var body: some View {
+        VStack(spacing: 2) {
+            Image(systemName: symbol)
+                .font(.system(size: 11, weight: .semibold))
+            Text(label)
+                .font(.system(size: 9))
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
+        .background(
+            RoundedRectangle(cornerRadius: 5)
+                .fill(Color(nsColor: .controlBackgroundColor))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 5)
+                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.75)
+        )
+    }
+}
+
+// MARK: - 3. 系统菜单栏间距压缩
 
 private struct SpacingSettingsTab: View {
     @ObservedObject var spacing: MenuBarSpacingManager
 
     var body: some View {
         Form {
-            Section("快捷预设") {
+            Section("快捷预设（零权限释放刘海屏空间）") {
                 HStack(spacing: 10) {
                     Button("紧凑（多放 ~40% 图标）") {
                         spacing.applyPreset(.compact)
@@ -592,77 +392,48 @@ private struct SpacingSettingsTab: View {
     }
 }
 
-// MARK: - 5. 权限状态
+// MARK: - 4. 快捷键设置
 
-private struct PermissionsSettingsTab: View {
-    @ObservedObject var permissions: PermissionManager
+private struct HotkeysSettingsTab: View {
+    @ObservedObject var settings: SettingsStore
 
     var body: some View {
         Form {
-            Section("系统权限与能力分级") {
-                PermissionRow(
-                    title: "辅助功能（Accessibility）",
-                    description: "用于扫描全部菜单栏项、代理点击悬浮栏图标、设置页拖拽整理以及检测前台应用菜单左边界。",
-                    granted: permissions.hasAccessibility,
-                    onRequest: { permissions.requestAccessibilityPrompt() },
-                    onOpenSettings: { permissions.openAccessibilitySettings() }
-                )
+            Section("全局快捷键（点击按键框即可重新录制，按 Esc 取消）") {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("展开 / 收起折叠区")
+                        Text("一键展开或收起折叠区图标")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    HotkeyRecorderButton(binding: $settings.toggleHiddenHotkey)
+                }
 
-                PermissionRow(
-                    title: "屏幕录制（Screen Recording）",
-                    description: "通过系统 ScreenCaptureKit 截取折叠区图标实时画面，用于第二行悬浮栏与快速搜索预览；绝不录屏或上传任何数据。",
-                    granted: permissions.hasScreenRecording,
-                    onRequest: { permissions.requestScreenRecordingPrompt() },
-                    onOpenSettings: { permissions.openScreenRecordingSettings() }
-                )
-            }
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("展开 / 收起永久隐藏区")
+                        Text("等效于按住 Option 点击 BarScale 按钮")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    HotkeyRecorderButton(binding: $settings.toggleAlwaysHiddenHotkey)
+                }
 
-            Section("无权限降级说明") {
-                Text("即使暂未授予上述权限，BarScale 仍可立即使用三区分隔符折叠/原地展开、原生 ⌘+拖拽与菜单栏间距压缩功能。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("开启 / 关闭编辑布局模式")
+                        Text("亮出分隔符以便在菜单栏直接 ⌘+拖拽整理")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    HotkeyRecorderButton(binding: $settings.toggleEditLayoutHotkey)
+                }
             }
         }
         .formStyle(.grouped)
-    }
-}
-
-private struct PermissionRow: View {
-    let title: String
-    let description: String
-    let granted: Bool
-    let onRequest: () -> Void
-    let onOpenSettings: () -> Void
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: granted ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
-                .font(.system(size: 18))
-                .foregroundStyle(granted ? .green : .orange)
-                .padding(.top, 2)
-
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text(title)
-                        .font(.system(size: 13, weight: .semibold))
-                    Text(granted ? "已授权" : "未授权")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(granted ? .green : .orange)
-                }
-                Text(description)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            Spacer()
-
-            if !granted {
-                HStack(spacing: 6) {
-                    Button("请求授权") { onRequest() }
-                    Button("系统设置") { onOpenSettings() }
-                }
-            }
-        }
-        .padding(.vertical, 4)
     }
 }

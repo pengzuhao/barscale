@@ -1,31 +1,4 @@
-import AppKit
-import CoreGraphics
 import Foundation
-
-/// 菜单栏三区分组
-public enum MenuBarSection: String, CaseIterable, Codable, Sendable, Identifiable {
-    case visible
-    case hidden
-    case alwaysHidden
-
-    public var id: String { rawValue }
-
-    public var displayName: String {
-        switch self {
-        case .visible: return "常驻区"
-        case .hidden: return "折叠区"
-        case .alwaysHidden: return "永久隐藏区"
-        }
-    }
-
-    public var shortLabel: String {
-        switch self {
-        case .visible: return "常驻"
-        case .hidden: return "折叠"
-        case .alwaysHidden: return "隐藏"
-        }
-    }
-}
 
 /// 展开折叠图标的触发方式
 public enum ExpandTriggerMode: String, CaseIterable, Codable, Sendable, Identifiable {
@@ -46,11 +19,11 @@ public enum ExpandTriggerMode: String, CaseIterable, Codable, Sendable, Identifi
     public var detailDescription: String {
         switch self {
         case .click:
-            return "左键点击菜单栏 BarScale 图标展开或收起折叠区，鼠标划过不会误触发。"
+            return "左键点击菜单栏 BarScale 图标展开或收起折叠区，鼠标划过顶部不会误触发。"
         case .hover:
-            return "鼠标悬停在 BarScale 图标上自动显示折叠图标，移出菜单栏与悬浮栏后自动收起。"
+            return "鼠标悬停在 BarScale 图标上自动展开折叠区，移离菜单栏后自动收起。"
         case .clickAndHover:
-            return "同时支持悬停自动显示与点击手动切换，兼顾顺手与可控。"
+            return "同时支持悬停自动展开与点击手动切换，兼顾顺手与可控。"
         }
     }
 
@@ -60,23 +33,6 @@ public enum ExpandTriggerMode: String, CaseIterable, Codable, Sendable, Identifi
 
     public var supportsClick: Bool {
         self == .click || self == .clickAndHover
-    }
-}
-
-/// 展开展示策略
-public enum ExpansionMode: String, CaseIterable, Codable, Sendable, Identifiable {
-    case auto
-    case alwaysFloating
-    case alwaysInline
-
-    public var id: String { rawValue }
-
-    public var displayName: String {
-        switch self {
-        case .auto: return "智能自适应（溢出自动弹悬浮栏）"
-        case .alwaysFloating: return "始终使用第二行悬浮栏"
-        case .alwaysInline: return "始终在主菜单栏原地展开"
-        }
     }
 }
 
@@ -133,96 +89,6 @@ public struct HotkeyBinding: Codable, Equatable, Hashable, Sendable {
         if carbonModifiers & UInt32(0x0100) != 0 { parts += "⌘" } // cmdKey
         parts += KeyCodeMapper.label(for: keyCode)
         return parts
-    }
-}
-
-/// 扫描发现的单个菜单栏图标信息
-public struct MenuBarItemInfo: Identifiable, Hashable, Sendable {
-    public let windowID: CGWindowID
-    public let ownerPID: pid_t
-    public let ownerName: String
-    public let bundleIdentifier: String?
-    public let title: String
-    public let frame: CGRect
-    public let section: MenuBarSection
-    public let isImmovableSystemItem: Bool
-
-    public var id: CGWindowID { windowID }
-
-    /// 跨刷新周期用于图像缓存与匹配的稳定键
-    public var stableKey: String {
-        let base = bundleIdentifier ?? ownerName
-        return title.isEmpty ? base : "\(base)::\(title)"
-    }
-
-    /// 跨拖拽/刷新周期识别是否为同一个菜单栏图标（不依赖 AX 合成 windowID）
-    public var hasRealWindowID: Bool {
-        windowID < 0xF000_0000
-    }
-
-    /// SwiftUI 拖拽载荷（携带 PID + stableKey + windowID，避免合成 ID 错配）
-    public var dragPayload: String {
-        "\(ownerPID)\t\(windowID)\t\(stableKey)"
-    }
-
-    public func matchesIdentity(of other: MenuBarItemInfo) -> Bool {
-        if hasRealWindowID && other.hasRealWindowID {
-            return windowID == other.windowID
-        }
-        return ownerPID == other.ownerPID && stableKey == other.stableKey
-    }
-
-    public var displayTitle: String {
-        if title.isEmpty || title == ownerName || title.hasPrefix("Item-") {
-            return ownerName
-        }
-        return "\(ownerName) — \(title)"
-    }
-
-    public init(
-        windowID: CGWindowID,
-        ownerPID: pid_t,
-        ownerName: String,
-        bundleIdentifier: String?,
-        title: String,
-        frame: CGRect,
-        section: MenuBarSection,
-        isImmovableSystemItem: Bool = false
-    ) {
-        self.windowID = windowID
-        self.ownerPID = ownerPID
-        self.ownerName = ownerName
-        self.bundleIdentifier = bundleIdentifier
-        self.title = title
-        self.frame = frame
-        self.section = section
-        self.isImmovableSystemItem = isImmovableSystemItem
-    }
-}
-
-/// 3 个 BarScale 控制项在全局屏幕坐标系（左上角原点，与 CGWindowList 一致）中的水平边界
-public struct ControlItemBounds: Equatable, Sendable {
-    public let toggleFrame: CGRect
-    public let hiddenControlFrame: CGRect?
-    public let alwaysHiddenControlFrame: CGRect?
-
-    public init(
-        toggleFrame: CGRect,
-        hiddenControlFrame: CGRect?,
-        alwaysHiddenControlFrame: CGRect?
-    ) {
-        self.toggleFrame = toggleFrame
-        self.hiddenControlFrame = hiddenControlFrame
-        self.alwaysHiddenControlFrame = alwaysHiddenControlFrame
-    }
-
-    /// 判断两个分隔符当前是否处于有效展开状态（macOS 27 折叠态会把 10000pt 分隔符钳位成相同的屏外占位框）
-    public var hasValidExpandedSpacers: Bool {
-        guard let h = hiddenControlFrame, let a = alwaysHiddenControlFrame else { return false }
-        return h.width > 0 && h.width < 1000
-            && a.width > 0 && a.width < 1000
-            && toggleFrame.midX > h.midX
-            && h.midX > a.midX
     }
 }
 
