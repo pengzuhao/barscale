@@ -10,6 +10,7 @@ public struct MenuBarSpacingConfiguration: Equatable, Sendable {
         self.selectionPadding = selectionPadding
     }
 
+    public static let ultraCompact = MenuBarSpacingConfiguration(itemSpacing: 2, selectionPadding: 2)
     public static let compact = MenuBarSpacingConfiguration(itemSpacing: 4, selectionPadding: 4)
     public static let balanced = MenuBarSpacingConfiguration(itemSpacing: 8, selectionPadding: 6)
     public static let systemDefault = MenuBarSpacingConfiguration(itemSpacing: nil, selectionPadding: nil)

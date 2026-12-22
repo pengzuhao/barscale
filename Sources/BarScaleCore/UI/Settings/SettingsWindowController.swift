@@ -3,7 +3,7 @@ import SwiftUI
 
 public enum SettingsTab: String, CaseIterable, Identifiable {
     case general = "通用"
-    case layout = "布局整理"
+    case sections = "分区与整理"
     case spacing = "间距压缩"
     case hotkeys = "快捷键"
 
@@ -12,7 +12,7 @@ public enum SettingsTab: String, CaseIterable, Identifiable {
     public var symbolName: String {
         switch self {
         case .general: return "slider.horizontal.3"
-        case .layout: return "menubar.rectangle"
+        case .sections: return "menubar.rectangle"
         case .spacing: return "arrow.left.and.right"
         case .hotkeys: return "command"
         }
@@ -29,7 +29,8 @@ public final class SettingsViewModel: ObservableObject {
     public let launchAtLogin: LaunchAtLoginManager
 
     public var onToggleHidden: (() -> Void)?
-    public var onToggleEditLayout: (() -> Void)?
+    public var onToggleAlwaysHidden: (() -> Void)?
+    public var onToggleOrganize: (() -> Void)?
     public var onResetDividers: (() -> Void)?
 
     public init(
@@ -59,6 +60,7 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate {
         viewModel.selectedTab = tab
         viewModel.launchAtLogin.refresh()
         viewModel.spacing.reloadFromSystem()
+        viewModel.statusBar.refreshLayoutHealth()
 
         if let existing = window {
             NSApp.activate(ignoringOtherApps: true)
@@ -70,13 +72,13 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate {
         let hosting = NSHostingController(rootView: rootView)
 
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 720, height: 520),
+            contentRect: NSRect(x: 0, y: 0, width: 720, height: 560),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
         win.title = "BarScale"
-        win.minSize = NSSize(width: 640, height: 440)
+        win.minSize = NSSize(width: 620, height: 420)
         win.contentViewController = hosting
         win.center()
         win.isReleasedWhenClosed = false
@@ -105,14 +107,18 @@ private struct SettingsRootView: View {
                 case .general:
                     GeneralSettingsTab(
                         settings: viewModel.settings,
-                        launchAtLogin: viewModel.launchAtLogin
+                        statusBar: viewModel.statusBar,
+                        launchAtLogin: viewModel.launchAtLogin,
+                        onToggleHidden: { viewModel.onToggleHidden?() },
+                        onResetDividers: { viewModel.onResetDividers?() }
                     )
-                case .layout:
-                    LayoutGuideTab(
+                case .sections:
+                    SectionsSettingsTab(
                         settings: viewModel.settings,
                         statusBar: viewModel.statusBar,
                         onToggleHidden: { viewModel.onToggleHidden?() },
-                        onToggleEditLayout: { viewModel.onToggleEditLayout?() },
+                        onToggleAlwaysHidden: { viewModel.onToggleAlwaysHidden?() },
+                        onToggleOrganize: { viewModel.onToggleOrganize?() },
                         onResetDividers: { viewModel.onResetDividers?() }
                     )
                 case .spacing:
@@ -130,16 +136,66 @@ private struct SettingsRootView: View {
 
 private struct GeneralSettingsTab: View {
     @ObservedObject var settings: SettingsStore
+    @ObservedObject var statusBar: StatusBarController
     @ObservedObject var launchAtLogin: LaunchAtLoginManager
+    let onToggleHidden: () -> Void
+    let onResetDividers: () -> Void
 
     var body: some View {
         Form {
+            if let warning = statusBar.orderWarningMessage {
+                Section {
+                    HStack(alignment: .center, spacing: 10) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                        Text(warning)
+                            .font(.caption)
+                        Spacer()
+                        Button("重置界线") {
+                            onResetDividers()
+                        }
+                        .controlSize(.small)
+                    }
+                }
+            }
+
+            Section("折叠图标触发方式") {
+                Picker("展开方式", selection: $settings.expandTriggerMode) {
+                    ForEach(ExpandTriggerMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                Text(settings.expandTriggerMode.detailDescription)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                if settings.expandTriggerMode.supportsHover {
+                    HStack {
+                        Text("悬停触发延迟")
+                        Slider(value: $settings.hoverDelaySeconds, in: 0.05...0.8, step: 0.05)
+                        Text(String(format: "%.2f 秒", settings.hoverDelaySeconds))
+                            .monospacedDigit()
+                            .frame(width: 56, alignment: .trailing)
+                    }
+
+                    HStack {
+                        Text("移出菜单栏收起延迟")
+                        Slider(value: $settings.hoverLeaveHideDelaySeconds, in: 0.15...1.5, step: 0.05)
+                        Text(String(format: "%.2f 秒", settings.hoverLeaveHideDelaySeconds))
+                            .monospacedDigit()
+                            .frame(width: 56, alignment: .trailing)
+                    }
+                }
+            }
+
             Section("运行模式与程序坞") {
                 Toggle("在程序坞（Dock）显示图标（前台模式）", isOn: $settings.showInDock)
                 Text(
                     settings.showInDock
-                    ? "当前为前台应用模式：程序坞显示 BarScale 图标，支持 ⌘Tab 切换与点击程序坞唤起主窗口；关闭窗口后仍留在菜单栏后台运行。"
-                    : "当前为后台常驻模式：已隐藏程序坞图标，仅保留顶部菜单栏入口，随时可右键菜单栏图标切回前台显示。"
+                    ? "前台运行：程序坞显示图标，关闭此窗口后仍在顶部菜单栏常驻。"
+                    : "后台运行：隐藏程序坞图标，仅保留顶部菜单栏入口，右键图标可随时切回。"
                 )
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -156,43 +212,19 @@ private struct GeneralSettingsTab: View {
                 }
             }
 
-            Section("折叠图标触发方式") {
-                Picker("触发显示折叠图标", selection: $settings.expandTriggerMode) {
-                    ForEach(ExpandTriggerMode.allCases) { mode in
-                        Text(mode.displayName).tag(mode)
-                    }
-                }
-                .pickerStyle(.segmented)
-
-                Text(settings.expandTriggerMode.detailDescription)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                if settings.expandTriggerMode.supportsHover {
-                    HStack {
-                        Text("悬停展开防误触延迟")
-                        Slider(value: $settings.hoverDelaySeconds, in: 0.05...0.8, step: 0.05)
-                        Text(String(format: "%.2f 秒", settings.hoverDelaySeconds))
-                            .monospacedDigit()
-                            .frame(width: 56, alignment: .trailing)
-                    }
-
-                    HStack {
-                        Text("移出菜单栏后收起延迟")
-                        Slider(value: $settings.hoverLeaveHideDelaySeconds, in: 0.15...1.5, step: 0.05)
-                        Text(String(format: "%.2f 秒", settings.hoverLeaveHideDelaySeconds))
-                            .monospacedDigit()
-                            .frame(width: 56, alignment: .trailing)
-                    }
-                }
-            }
-
             Section("外观与自动收起") {
-                Picker("折叠按钮图标样式", selection: $settings.toggleIconStyle) {
-                    ForEach(ToggleIconStyle.allCases) { style in
-                        Label(style.displayName, systemImage: style.symbolName(isExpanded: false))
-                            .tag(style)
+                HStack {
+                    Picker("主按钮样式", selection: $settings.toggleIconStyle) {
+                        ForEach(ToggleIconStyle.allCases) { style in
+                            Label(style.displayName, systemImage: style.symbolName(isExpanded: false))
+                                .tag(style)
+                        }
                     }
+                    Spacer()
+                    Button(statusBar.isAnyExpanded ? "立即收起" : "立即展开") {
+                        onToggleHidden()
+                    }
+                    .controlSize(.small)
                 }
 
                 Toggle("点击菜单栏以外区域自动收起", isOn: $settings.rehideOnOutsideClick)
@@ -213,149 +245,186 @@ private struct GeneralSettingsTab: View {
     }
 }
 
-// MARK: - 2. 布局整理（一眼看懂的三步法）
+// MARK: - 2. 分区与整理（极简可视化，零长文说教）
 
-private struct LayoutGuideTab: View {
+private struct SectionsSettingsTab: View {
     @ObservedObject var settings: SettingsStore
     @ObservedObject var statusBar: StatusBarController
     let onToggleHidden: () -> Void
-    let onToggleEditLayout: () -> Void
+    let onToggleAlwaysHidden: () -> Void
+    let onToggleOrganize: () -> Void
     let onResetDividers: () -> Void
 
     var body: some View {
         Form {
-            Section("3 步整理顶部菜单栏（完全不需要任何系统权限）") {
-                VStack(alignment: .leading, spacing: 14) {
-                    StepRow(
-                        number: "1",
-                        title: "点下方按钮，抬头看屏幕最顶部菜单栏",
-                        detail: "顶部菜单栏会亮出「◀ 折叠区 |」与「◀ 永久隐藏 |」两条清晰界线。"
-                    )
-                    StepRow(
-                        number: "2",
-                        title: "按住键盘 ⌘ Command 键，拖动其他应用图标到对应界线左侧",
-                        detail: "放到「◀ 折叠区 |」左边日常可点击/悬停展开；放到「◀ 永久隐藏 |」左边平时完全隐藏，仅按住 Option 点击「<」才显示。"
-                    )
-                    StepRow(
-                        number: "3",
-                        title: "点「完成并收起」即可生效",
-                        detail: "平时点击或鼠标悬停在菜单栏的「<」图标上，就能随时展开或收起折叠区。"
+            Section("菜单栏分区示意") {
+                VStack(alignment: .leading, spacing: 12) {
+                    MenuBarSchematicView(
+                        showAlwaysHidden: settings.enableAlwaysHiddenSection,
+                        isHiddenExpanded: statusBar.isHiddenExpanded,
+                        isAlwaysExpanded: statusBar.isAlwaysHiddenExpanded,
+                        isOrganizing: statusBar.isOrganizingMode
                     )
 
-                    // 模拟顶部菜单栏直观示意图
-                    HStack(spacing: 5) {
-                        if settings.enableAlwaysHiddenSection {
-                            Text("后台图标")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 5)
-                                .background(RoundedRectangle(cornerRadius: 5).fill(Color.secondary.opacity(0.12)))
-
-                            Text("◀ 永久隐藏 |")
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 5)
-                                .background(RoundedRectangle(cornerRadius: 5).fill(Color(nsColor: .controlBackgroundColor)))
-                                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.secondary.opacity(0.4), lineWidth: 1))
-                        }
-
-                        Text("折叠图标")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 5)
-                            .background(RoundedRectangle(cornerRadius: 5).fill(Color.accentColor.opacity(0.12)))
-
-                        Text("◀ 折叠区 |")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 5)
-                            .background(RoundedRectangle(cornerRadius: 5).fill(Color(nsColor: .controlBackgroundColor)))
-                            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.accentColor.opacity(0.5), lineWidth: 1))
-
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: 11, weight: .bold))
-                            .padding(.horizontal, 4)
-
-                        Text("常驻图标")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 5)
-                            .background(RoundedRectangle(cornerRadius: 5).fill(Color.green.opacity(0.12)))
+                    HStack(spacing: 8) {
+                        Image(systemName: statusBar.layoutHealth.isHealthy ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                            .foregroundStyle(statusBar.layoutHealth.isHealthy ? .green : .orange)
+                        Text(statusSummaryText)
+                            .font(.caption)
+                            .foregroundStyle(statusBar.layoutHealth.isHealthy ? Color.secondary : Color.orange)
                     }
-                    .frame(maxWidth: .infinity)
-                    .padding(10)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.04)))
+
+                    Text("按住 ⌘ 直接拖动顶部菜单栏里的「|」或「⋮」界线（或把图标拖到界线左侧）即可归类，无需任何系统权限。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
 
                     HStack(spacing: 10) {
                         Button {
-                            onToggleEditLayout()
+                            onToggleOrganize()
                         } label: {
                             Label(
-                                statusBar.isEditLayoutMode ? "完成整理并收起" : "开始整理（亮出界线）",
-                                systemImage: statusBar.isEditLayoutMode ? "checkmark.circle.fill" : "menubar.arrow.up.rectangle"
+                                statusBar.isOrganizingMode ? "完成整理并收起" : "展开界线以便整理",
+                                systemImage: statusBar.isOrganizingMode ? "checkmark.circle.fill" : "line.3.horizontal.decrease.circle"
                             )
                         }
                         .buttonStyle(.borderedProminent)
 
-                        Button(statusBar.isAnyExpanded ? "测试收起" : "测试展开") {
+                        Button(statusBar.isAnyExpanded ? "收起折叠区" : "展开折叠区") {
                             onToggleHidden()
                         }
+
+                        if settings.enableAlwaysHiddenSection {
+                            Button(statusBar.isAlwaysHiddenExpanded ? "隐藏永久区" : "查看永久区") {
+                                onToggleAlwaysHidden()
+                            }
+                        }
+
+                        Spacer()
 
                         Button("重置界线位置") {
                             onResetDividers()
                         }
                     }
-
-                    if let warning = statusBar.orderWarningMessage {
-                        Text(warning)
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                    }
-
-                    if statusBar.isEditLayoutMode {
-                        Text("已亮出界线：直接看屏幕顶部菜单栏，按住 ⌘ 将图标拖到「◀ 折叠区 |」或「◀ 永久隐藏 |」左侧，整理完点击上方按钮或菜单栏「✓」即可收起。")
-                            .font(.caption)
-                            .foregroundStyle(Color.accentColor)
-                    }
                 }
                 .padding(.vertical, 4)
             }
 
-            Section("分区选项") {
-                Toggle("启用「永久隐藏区」（按住 Option 点击主按钮才展开）", isOn: $settings.enableAlwaysHiddenSection)
-                Text("关闭后仅保留「折叠区 | 常驻区」两区模式。")
+            Section("分区配置") {
+                Toggle("启用「永久隐藏区」（⋮ 左侧，按住 Option 点击主按钮展开）", isOn: $settings.enableAlwaysHiddenSection)
+                Text("关闭后仅保留「折叠区 | 常驻区」两段模式。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
     }
+
+    private var statusSummaryText: String {
+        if let warning = statusBar.orderWarningMessage {
+            return warning
+        }
+        if statusBar.isOrganizingMode {
+            return "整理模式已开启：顶部菜单栏已暂停自动收起，可直接按住 ⌘ 拖动「|」与「⋮」。"
+        }
+        if statusBar.isAlwaysHiddenExpanded {
+            return "当前状态：已展开折叠区与永久隐藏区（界线顺序正常）。"
+        }
+        if statusBar.isHiddenExpanded {
+            return "当前状态：已展开折叠区（界线顺序正常）。"
+        }
+        return "当前状态：折叠区已收起（界线顺序正常，点击或悬停「<」即可展开）。"
+    }
 }
 
-private struct StepRow: View {
-    let number: String
-    let title: String
-    let detail: String
+private struct MenuBarSchematicView: View {
+    let showAlwaysHidden: Bool
+    let isHiddenExpanded: Bool
+    let isAlwaysExpanded: Bool
+    let isOrganizing: Bool
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Text(number)
-                .font(.system(size: 11, weight: .bold))
-                .foregroundStyle(.white)
-                .frame(width: 20, height: 20)
-                .background(Circle().fill(Color.accentColor))
+        HStack(spacing: 6) {
+            if showAlwaysHidden {
+                ZonePill(
+                    title: "永久隐藏区",
+                    subtitle: "Option+点击",
+                    tint: .gray,
+                    active: isAlwaysExpanded || isOrganizing
+                )
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.system(size: 12.5, weight: .semibold))
-                Text(detail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                DividerGlyph(symbol: "⋮", highlighted: isOrganizing || isAlwaysExpanded)
             }
+
+            ZonePill(
+                title: "折叠区",
+                subtitle: "点击 / Hover",
+                tint: .accentColor,
+                active: isHiddenExpanded || isOrganizing
+            )
+
+            DividerGlyph(symbol: "|", highlighted: isOrganizing || isHiddenExpanded)
+
+            ZonePill(
+                title: "常驻区",
+                subtitle: "始终显示",
+                tint: .green,
+                active: true
+            )
+
+            Image(systemName: isOrganizing ? "checkmark.circle.fill" : (isHiddenExpanded ? "chevron.right" : "chevron.left"))
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(isOrganizing ? Color.accentColor : Color.primary)
+                .frame(width: 24, height: 28)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .controlBackgroundColor)))
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.secondary.opacity(0.25), lineWidth: 1))
         }
+        .frame(maxWidth: .infinity)
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.04)))
+    }
+}
+
+private struct ZonePill: View {
+    let title: String
+    let subtitle: String
+    let tint: Color
+    let active: Bool
+
+    var body: some View {
+        VStack(spacing: 2) {
+            Text(title)
+                .font(.system(size: 11, weight: .semibold))
+            Text(subtitle)
+                .font(.system(size: 9.5))
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 6)
+        .padding(.horizontal, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 7)
+                .fill(tint.opacity(active ? 0.16 : 0.07))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 7)
+                .strokeBorder(tint.opacity(active ? 0.45 : 0.15), lineWidth: 1)
+        )
+    }
+}
+
+private struct DividerGlyph: View {
+    let symbol: String
+    let highlighted: Bool
+
+    var body: some View {
+        Text(symbol)
+            .font(.system(size: 13, weight: .bold, design: .monospaced))
+            .foregroundStyle(highlighted ? Color.primary : Color.secondary)
+            .frame(width: 18, height: 28)
+            .background(
+                RoundedRectangle(cornerRadius: 5)
+                    .fill(highlighted ? Color.accentColor.opacity(0.14) : Color.clear)
+            )
     }
 }
 
@@ -367,11 +436,14 @@ private struct SpacingSettingsTab: View {
     var body: some View {
         Form {
             Section("快捷预设（零权限释放刘海屏空间）") {
-                HStack(spacing: 10) {
-                    Button("紧凑（多放 ~40% 图标）") {
+                HStack(spacing: 8) {
+                    Button("超紧凑（2pt）") {
+                        spacing.applyPreset(.ultraCompact)
+                    }
+                    Button("紧凑（4pt · 推荐）") {
                         spacing.applyPreset(.compact)
                     }
-                    Button("均衡") {
+                    Button("均衡（8pt）") {
                         spacing.applyPreset(.balanced)
                     }
                     Button("恢复系统默认") {
@@ -441,7 +513,7 @@ private struct HotkeysSettingsTab: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("展开 / 收起永久隐藏区")
-                        Text("等效于按住 Option 点击菜单栏 BarScale 图标")
+                        Text("等效于按住 Option 点击菜单栏「<」图标")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -451,8 +523,8 @@ private struct HotkeysSettingsTab: View {
 
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("开启 / 关闭编辑布局模式")
-                        Text("亮出「◀ 折叠区 |」与「◀ 永久隐藏 |」以便直接 ⌘+拖拽整理")
+                        Text("开启 / 关闭整理模式")
+                        Text("展开「|」与「⋮」界线并暂停自动收起，便于 ⌘+拖动")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

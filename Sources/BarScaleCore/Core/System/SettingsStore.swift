@@ -28,7 +28,7 @@ public final class SettingsStore: ObservableObject {
         didSet { defaults.set(showInDock, forKey: Keys.showInDock) }
     }
 
-    /// 是否启用进阶「永久隐藏区」（默认关闭，日常只保留一条清晰折叠界线，上手零负担）
+    /// 是否启用「永久隐藏区」（默认开启，支持常驻区 / 折叠区 / 永久隐藏区三段管理）
     @Published public var enableAlwaysHiddenSection: Bool {
         didSet { defaults.set(enableAlwaysHiddenSection, forKey: Keys.enableAlwaysHiddenSection) }
     }
@@ -101,7 +101,7 @@ public final class SettingsStore: ObservableObject {
             self.toggleIconStyle = .chevron
         }
 
-        self.hoverDelaySeconds = defaults.object(forKey: Keys.hoverDelaySeconds) as? Double ?? 0.20
+        self.hoverDelaySeconds = defaults.object(forKey: Keys.hoverDelaySeconds) as? Double ?? 0.15
         self.hoverLeaveHideDelaySeconds = defaults.object(forKey: Keys.hoverLeaveHideDelaySeconds) as? Double ?? 0.45
         self.autoRehideEnabled = defaults.object(forKey: Keys.autoRehideEnabled) as? Bool ?? true
         self.autoRehideDelaySeconds = defaults.object(forKey: Keys.autoRehideDelaySeconds) as? Double ?? 5.0

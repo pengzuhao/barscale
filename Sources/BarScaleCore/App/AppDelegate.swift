@@ -31,8 +31,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             onToggleDockVisibility: { [weak self] in
                 self?.settings.showInDock.toggle()
             },
-            onQuit: { [weak self] in
-                self?.collapseAll()
+            onQuit: {
                 NSApp.terminate(nil)
             }
         )
@@ -72,10 +71,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
-        statusBar?.shutdown()
-        statusBar?.collapseAll()
         triggerManager?.shutdown()
         hotkeyManager?.shutdown()
+        statusBar?.shutdown()
     }
 
     private func bindActivationPolicy() {
@@ -113,8 +111,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.toggleAlwaysHiddenSection()
         }
 
-        statusBar.onToggleEditLayoutRequested = { [weak self] in
-            self?.toggleEditLayoutMode()
+        statusBar.onToggleOrganizeRequested = { [weak self] in
+            self?.toggleOrganizingMode()
+        }
+
+        statusBar.onResetDividersRequested = { [weak self] in
+            self?.resetDividers()
         }
 
         statusBar.onOpenSettingsRequested = { [weak self] in
@@ -125,12 +127,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.settings.showInDock.toggle()
         }
 
-        statusBar.onHoverEnteredToggle = { [weak self] in
-            self?.triggerManager.handleToggleHoverEntered()
-        }
-
-        statusBar.onHoverExitedToggle = { [weak self] in
-            self?.triggerManager.handleToggleHoverExited()
+        statusBar.onApplySpacingPresetRequested = { [weak self] preset in
+            guard let self else { return }
+            self.spacingManager.applyPreset(preset)
+            self.spacingManager.refreshSystemMenuBar()
         }
 
         triggerManager.onHoverExpandTriggered = { [weak self] in
@@ -149,7 +149,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             case .toggleAlwaysHidden:
                 self.toggleAlwaysHiddenSection()
             case .toggleEditLayout:
-                self.toggleEditLayoutMode()
+                self.toggleOrganizingMode()
             }
         }
 
@@ -157,14 +157,16 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.toggleHiddenSection(viaHover: false)
         }
 
-        settingsVM.onToggleEditLayout = { [weak self] in
-            self?.toggleEditLayoutMode()
+        settingsVM.onToggleAlwaysHidden = { [weak self] in
+            self?.toggleAlwaysHiddenSection()
+        }
+
+        settingsVM.onToggleOrganize = { [weak self] in
+            self?.toggleOrganizingMode()
         }
 
         settingsVM.onResetDividers = { [weak self] in
-            guard let self else { return }
-            self.statusBar.resetControlItemPositions()
-            self.triggerManager.notifyExpanded(viaHover: false)
+            self?.resetDividers()
         }
     }
 
@@ -190,13 +192,18 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func toggleEditLayoutMode() {
-        if statusBar.isEditLayoutMode {
+    private func toggleOrganizingMode() {
+        if statusBar.isOrganizingMode {
             collapseAll()
         } else {
-            statusBar.setEditLayoutMode(true)
+            statusBar.setOrganizingMode(true)
             triggerManager.notifyExpanded(viaHover: false)
         }
+    }
+
+    private func resetDividers() {
+        statusBar.resetControlItemPositions()
+        triggerManager.notifyExpanded(viaHover: false)
     }
 
     private func collapseAll() {
