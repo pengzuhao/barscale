@@ -229,43 +229,59 @@ private struct LayoutGuideTab: View {
                     StepRow(
                         number: "1",
                         title: "点下方按钮，抬头看屏幕最顶部菜单栏",
-                        detail: "顶部菜单栏会出现明显的「◀ 拖到左边折叠 |」提示条。"
+                        detail: "顶部菜单栏会亮出「◀ 折叠区 |」与「◀ 永久隐藏 |」两条清晰界线。"
                     )
                     StepRow(
                         number: "2",
-                        title: "按住键盘 ⌘ Command 键，拖动其他应用图标到「|」左侧",
-                        detail: "放到「|」左边的图标会被收起，留在「|」右边的图标始终显示（无需拖动 BarScale 自身按钮）。"
+                        title: "按住键盘 ⌘ Command 键，拖动其他应用图标到对应界线左侧",
+                        detail: "放到「◀ 折叠区 |」左边日常可点击/悬停展开；放到「◀ 永久隐藏 |」左边平时完全隐藏，仅按住 Option 点击「<」才显示。"
                     )
                     StepRow(
                         number: "3",
                         title: "点「完成并收起」即可生效",
-                        detail: "平时点击或鼠标悬停在菜单栏的「<」图标上，就能随时展开或收起。"
+                        detail: "平时点击或鼠标悬停在菜单栏的「<」图标上，就能随时展开或收起折叠区。"
                     )
 
                     // 模拟顶部菜单栏直观示意图
-                    HStack(spacing: 6) {
-                        Text("微信  KeyCastr  AlDente")
-                            .font(.system(size: 11))
+                    HStack(spacing: 5) {
+                        if settings.enableAlwaysHiddenSection {
+                            Text("后台图标")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 5)
+                                .background(RoundedRectangle(cornerRadius: 5).fill(Color.secondary.opacity(0.12)))
+
+                            Text("◀ 永久隐藏 |")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 5)
+                                .background(RoundedRectangle(cornerRadius: 5).fill(Color(nsColor: .controlBackgroundColor)))
+                                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.secondary.opacity(0.4), lineWidth: 1))
+                        }
+
+                        Text("折叠图标")
+                            .font(.system(size: 10.5))
                             .foregroundStyle(.secondary)
-                            .padding(.horizontal, 8)
+                            .padding(.horizontal, 6)
                             .padding(.vertical, 5)
                             .background(RoundedRectangle(cornerRadius: 5).fill(Color.accentColor.opacity(0.12)))
 
-                        Text("◀ 拖到左边折叠 |")
-                            .font(.system(size: 11, weight: .semibold))
-                            .padding(.horizontal, 8)
+                        Text("◀ 折叠区 |")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .padding(.horizontal, 6)
                             .padding(.vertical, 5)
                             .background(RoundedRectangle(cornerRadius: 5).fill(Color(nsColor: .controlBackgroundColor)))
                             .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.accentColor.opacity(0.5), lineWidth: 1))
 
                         Image(systemName: "chevron.left")
                             .font(.system(size: 11, weight: .bold))
-                            .padding(.horizontal, 5)
+                            .padding(.horizontal, 4)
 
-                        Text("Wi-Fi  电量  时钟")
-                            .font(.system(size: 11))
+                        Text("常驻图标")
+                            .font(.system(size: 10.5))
                             .foregroundStyle(.secondary)
-                            .padding(.horizontal, 8)
+                            .padding(.horizontal, 6)
                             .padding(.vertical, 5)
                             .background(RoundedRectangle(cornerRadius: 5).fill(Color.green.opacity(0.12)))
                     }
@@ -278,7 +294,7 @@ private struct LayoutGuideTab: View {
                             onToggleEditLayout()
                         } label: {
                             Label(
-                                statusBar.isEditLayoutMode ? "完成整理并收起" : "开始整理（在顶部菜单栏亮出界线）",
+                                statusBar.isEditLayoutMode ? "完成整理并收起" : "开始整理（亮出界线）",
                                 systemImage: statusBar.isEditLayoutMode ? "checkmark.circle.fill" : "menubar.arrow.up.rectangle"
                             )
                         }
@@ -293,8 +309,14 @@ private struct LayoutGuideTab: View {
                         }
                     }
 
+                    if let warning = statusBar.orderWarningMessage {
+                        Text(warning)
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+
                     if statusBar.isEditLayoutMode {
-                        Text("已亮出界线：现在请直接看屏幕最顶部的菜单栏，按住 ⌘ 把想收起的图标拖到「◀ 拖到左边折叠 |」左边即可。")
+                        Text("已亮出界线：直接看屏幕顶部菜单栏，按住 ⌘ 将图标拖到「◀ 折叠区 |」或「◀ 永久隐藏 |」左侧，整理完点击上方按钮或菜单栏「✓」即可收起。")
                             .font(.caption)
                             .foregroundStyle(Color.accentColor)
                     }
@@ -302,8 +324,9 @@ private struct LayoutGuideTab: View {
                 .padding(.vertical, 4)
             }
 
-            Section("小技巧") {
-                Label("图标过多时，可切到左侧「间距压缩」选「紧凑」，系统菜单栏原生即可多容纳约 40% 的图标。", systemImage: "lightbulb")
+            Section("分区选项") {
+                Toggle("启用「永久隐藏区」（按住 Option 点击主按钮才展开）", isOn: $settings.enableAlwaysHiddenSection)
+                Text("关闭后仅保留「折叠区 | 常驻区」两区模式。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -417,8 +440,19 @@ private struct HotkeysSettingsTab: View {
 
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
+                        Text("展开 / 收起永久隐藏区")
+                        Text("等效于按住 Option 点击菜单栏 BarScale 图标")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    HotkeyRecorderButton(binding: $settings.toggleAlwaysHiddenHotkey)
+                }
+
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
                         Text("开启 / 关闭编辑布局模式")
-                        Text("亮出「◀ 拖到左边折叠 |」以便在菜单栏直接 ⌘+拖拽整理")
+                        Text("亮出「◀ 折叠区 |」与「◀ 永久隐藏 |」以便直接 ⌘+拖拽整理")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

@@ -85,7 +85,7 @@ public final class SettingsStore: ObservableObject {
         self.defaults = defaults
 
         self.showInDock = defaults.object(forKey: Keys.showInDock) as? Bool ?? true
-        self.enableAlwaysHiddenSection = defaults.object(forKey: Keys.enableAlwaysHiddenSection) as? Bool ?? false
+        self.enableAlwaysHiddenSection = defaults.object(forKey: Keys.enableAlwaysHiddenSection) as? Bool ?? true
 
         if let raw = defaults.string(forKey: Keys.expandTriggerMode),
            let mode = ExpandTriggerMode(rawValue: raw) {

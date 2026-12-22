@@ -4,7 +4,8 @@ import Foundation
 
 public enum BarScaleHotkeyAction: UInt32, CaseIterable, Sendable {
     case toggleHidden = 1
-    case toggleEditLayout = 2
+    case toggleAlwaysHidden = 2
+    case toggleEditLayout = 3
 }
 
 /// 基于 Carbon RegisterEventHotKey 的轻量全局快捷键管理器（零额外系统权限）
@@ -35,8 +36,9 @@ public final class HotkeyManager {
     }
 
     private func bindSettings() {
-        Publishers.Merge(
+        Publishers.Merge3(
             settings.$toggleHiddenHotkey.map { _ in () },
+            settings.$toggleAlwaysHiddenHotkey.map { _ in () },
             settings.$toggleEditLayoutHotkey.map { _ in () }
         )
         .debounce(for: .milliseconds(100), scheduler: RunLoop.main)
@@ -49,6 +51,7 @@ public final class HotkeyManager {
     public func reloadAllHotkeys() {
         unregisterAll()
         register(action: .toggleHidden, binding: settings.toggleHiddenHotkey)
+        register(action: .toggleAlwaysHidden, binding: settings.toggleAlwaysHiddenHotkey)
         register(action: .toggleEditLayout, binding: settings.toggleEditLayoutHotkey)
     }
 

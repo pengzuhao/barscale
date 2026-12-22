@@ -109,6 +109,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.toggleHiddenSection(viaHover: false)
         }
 
+        statusBar.onToggleAlwaysHiddenRequested = { [weak self] in
+            self?.toggleAlwaysHiddenSection()
+        }
+
         statusBar.onToggleEditLayoutRequested = { [weak self] in
             self?.toggleEditLayoutMode()
         }
@@ -142,6 +146,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             switch action {
             case .toggleHidden:
                 self.toggleHiddenSection(viaHover: false)
+            case .toggleAlwaysHidden:
+                self.toggleAlwaysHiddenSection()
             case .toggleEditLayout:
                 self.toggleEditLayoutMode()
             }
@@ -173,6 +179,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private func expandHiddenSection(viaHover: Bool) {
         statusBar.setHiddenExpanded(true)
         triggerManager.notifyExpanded(viaHover: viaHover)
+    }
+
+    private func toggleAlwaysHiddenSection() {
+        if statusBar.isAlwaysHiddenExpanded {
+            collapseAll()
+        } else {
+            statusBar.setAlwaysHiddenExpanded(true)
+            triggerManager.notifyExpanded(viaHover: false)
+        }
     }
 
     private func toggleEditLayoutMode() {
