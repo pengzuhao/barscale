@@ -1,0 +1,74 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release version tag (e.g. v0.1.0)'
+        required: true
+        default: 'v0.1.0'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Resolve version
+        id: version
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="${{ inputs.tag }}"
+          fi
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+
+      - name: Run unit tests
+        run: swift test
+
+      - name: Build Universal macOS binary (arm64 + x86_64)
+        run: swift build -c release --arch arm64 --arch x86_64
+
+      - name: Assemble BarScale.app bundle
+        run: |
+          BIN_PATH=".build/apple/Products/Release/BarScale"
+          APP_DIR="dist/BarScale.app"
+          rm -rf dist
+          mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources"
+          cp "${BIN_PATH}" "${APP_DIR}/Contents/MacOS/BarScale"
+          cp "Resources/Info.plist" "${APP_DIR}/Contents/Info.plist"
+          cp "Resources/AppIcon.icns" "${APP_DIR}/Contents/Resources/AppIcon.icns"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${{ steps.version.outputs.version }}" "${APP_DIR}/Contents/Info.plist"
+          chmod +x "${APP_DIR}/Contents/MacOS/BarScale"
+          codesign --force --deep --sign - "${APP_DIR}"
+          codesign --verify --verbose=2 "${APP_DIR}"
+
+      - name: Package DMG and ZIP
+        run: |
+          mkdir -p dist/dmg-root
+          cp -R dist/BarScale.app dist/dmg-root/
+          ln -s /Applications dist/dmg-root/Applications
+          hdiutil create -volname "BarScale" -srcfolder dist/dmg-root -ov -format UDZO "dist/BarScale-${{ steps.version.outputs.tag }}.dmg"
+          ditto -c -k --sequesterRsrc --keepParent dist/BarScale.app "dist/BarScale-${{ steps.version.outputs.tag }}.zip"
+          shasum -a 256 "dist/BarScale-${{ steps.version.outputs.tag }}.dmg" "dist/BarScale-${{ steps.version.outputs.tag }}.zip" > dist/SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: BarScale ${{ steps.version.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            dist/BarScale-${{ steps.version.outputs.tag }}.dmg
+            dist/BarScale-${{ steps.version.outputs.tag }}.zip
+            dist/SHA256SUMS.txt
