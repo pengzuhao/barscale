@@ -20,6 +20,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var triggerManager: TriggerManager!
     private var quickSearch: QuickSearchPanelController!
     private var settingsController: SettingsWindowController!
+    /// 真实展开态下测得的各图标分区缓存（解决 macOS 27 折叠态分隔符坐标钳位问题）
+    private var sectionCache: [String: MenuBarSection] = [:]
     private var cancellables: Set<AnyCancellable> = []
 
     public override init() {
@@ -27,6 +29,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
+        BarScaleLogger.reset()
         permissions.refresh()
 
         if Bundle.main.object(forInfoDictionaryKey: "CFBundleIconFile") == nil {
@@ -245,12 +248,20 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         clickProxy.finishTemporaryRevealIfNeeded()
 
         let screen = statusBar.activeScreen
+        let screenCG = StatusBarController.appKitToCG(screen.frame)
+        if sectionCache.isEmpty && permissions.hasAccessibility {
+            await seedSectionCacheIfNeeded(on: screen)
+        }
         let controls = statusBar.currentControlBounds()
-        let allItems = scanner.scanItems(controls: controls, excludingWindowIDs: statusBar.ownWindowIDs)
+        let allItems = scanner.scanItems(
+            controls: controls,
+            excludingWindowIDs: statusBar.ownWindowIDs,
+            activeScreenFrameCG: screenCG,
+            cachedSections: sectionCache
+        )
         let hiddenItems = allItems.filter { $0.section == .hidden }
 
         let hiddenTotalWidth = hiddenItems.reduce(CGFloat(0)) { $0 + $1.frame.width }
-        let screenCG = StatusBarController.appKitToCG(screen.frame)
         let toggleMinX = controls?.toggleFrame.minX ?? (screenCG.maxX - 180)
         let metrics = MenuBarScreenMetrics.current(
             for: screen,
@@ -284,8 +295,17 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         clickProxy.finishTemporaryRevealIfNeeded()
 
         let screen = statusBar.activeScreen
+        let screenCG = StatusBarController.appKitToCG(screen.frame)
+        if sectionCache.isEmpty && permissions.hasAccessibility {
+            await seedSectionCacheIfNeeded(on: screen)
+        }
         let controls = statusBar.currentControlBounds()
-        let allItems = scanner.scanItems(controls: controls, excludingWindowIDs: statusBar.ownWindowIDs)
+        let allItems = scanner.scanItems(
+            controls: controls,
+            excludingWindowIDs: statusBar.ownWindowIDs,
+            activeScreenFrameCG: screenCG,
+            cachedSections: sectionCache
+        )
         let alwaysItems = allItems.filter { $0.section == .alwaysHidden }
 
         if settings.expansionMode == .alwaysFloating || (settings.expansionMode == .auto && permissions.hasScreenRecording && !alwaysItems.isEmpty) {
@@ -353,8 +373,17 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
         permissions.refresh()
         let screen = statusBar.activeScreen
+        let screenCG = StatusBarController.appKitToCG(screen.frame)
+        if sectionCache.isEmpty && permissions.hasAccessibility {
+            await seedSectionCacheIfNeeded(on: screen)
+        }
         let controls = statusBar.currentControlBounds()
-        let items = scanner.scanItems(controls: controls, excludingWindowIDs: statusBar.ownWindowIDs)
+        let items = scanner.scanItems(
+            controls: controls,
+            excludingWindowIDs: statusBar.ownWindowIDs,
+            activeScreenFrameCG: screenCG,
+            cachedSections: sectionCache
+        )
 
         var initialImages: [CGWindowID: NSImage] = [:]
         for item in items {
@@ -369,14 +398,67 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// 在展开宽跑道下做一次真实扫描，同时刷新分区缓存与在屏图标清晰截图，再恢复当前折叠态
+    private func seedSectionCacheIfNeeded(on screen: NSScreen) async {
+        guard !arrangementEngine.isBusy else { return }
+        let screenCG = StatusBarController.appKitToCG(screen.frame)
+        statusBar.setArrangementRunwayReveal()
+        try? await Task.sleep(for: .milliseconds(150))
+
+        let controls = statusBar.currentControlBounds()
+        let items = scanner.scanItems(
+            controls: controls,
+            excludingWindowIDs: statusBar.ownWindowIDs,
+            activeScreenFrameCG: screenCG
+        )
+        for item in items {
+            sectionCache[item.stableKey] = item.section
+        }
+        _ = await captureEngine.captureImages(for: items, scaleFactor: screen.backingScaleFactor)
+        statusBar.applyCurrentLengths()
+    }
+
     private func refreshLayoutForSettings(_ settingsVM: SettingsViewModel) async {
         permissions.refresh()
+        let screen = statusBar.activeScreen
+        let screenCG = StatusBarController.appKitToCG(screen.frame)
+
+        // 布局扫描期间瞬时展开宽跑道，拿到 macOS 27 下未经钳位的真实分隔符坐标与清晰图标截图
+        let shouldTemporarilyReveal = !arrangementEngine.isBusy && !statusBar.isAlwaysHiddenExpanded
+        if shouldTemporarilyReveal {
+            statusBar.setArrangementRunwayReveal()
+            try? await Task.sleep(for: .milliseconds(160))
+        }
+
         let controls = statusBar.currentControlBounds()
-        let items = scanner.scanItems(controls: controls, excludingWindowIDs: statusBar.ownWindowIDs)
+        let items = scanner.scanItems(
+            controls: controls,
+            excludingWindowIDs: statusBar.ownWindowIDs,
+            activeScreenFrameCG: screenCG,
+            cachedSections: sectionCache
+        )
+        if controls?.hasValidExpandedSpacers == true {
+            var nextCache: [String: MenuBarSection] = [:]
+            for item in items {
+                nextCache[item.stableKey] = item.section
+            }
+            sectionCache = nextCache
+        }
+
+        BarScaleLogger.log(
+            "refreshLayout: ax=\(permissions.hasAccessibility) sr=\(permissions.hasScreenRecording) " +
+            "screenCG=\(screenCG) validSpacers=\(controls?.hasValidExpandedSpacers ?? false) " +
+            "controls=\(String(describing: controls)) " +
+            "items=\(items.map { "\($0.ownerName)[\($0.section.rawValue)@\(Int($0.frame.midX))]" }.joined(separator: ", "))"
+        )
         settingsVM.items = items
 
-        let scale = statusBar.activeScreen.backingScaleFactor
+        let scale = screen.backingScaleFactor
         let captured = await captureEngine.captureImages(for: items, scaleFactor: scale)
         settingsVM.images = captured
+
+        if shouldTemporarilyReveal {
+            statusBar.applyCurrentLengths()
+        }
     }
 }

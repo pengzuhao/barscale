@@ -155,6 +155,23 @@ public struct MenuBarItemInfo: Identifiable, Hashable, Sendable {
         return title.isEmpty ? base : "\(base)::\(title)"
     }
 
+    /// 跨拖拽/刷新周期识别是否为同一个菜单栏图标（不依赖 AX 合成 windowID）
+    public var hasRealWindowID: Bool {
+        windowID < 0xF000_0000
+    }
+
+    /// SwiftUI 拖拽载荷（携带 PID + stableKey + windowID，避免合成 ID 错配）
+    public var dragPayload: String {
+        "\(ownerPID)\t\(windowID)\t\(stableKey)"
+    }
+
+    public func matchesIdentity(of other: MenuBarItemInfo) -> Bool {
+        if hasRealWindowID && other.hasRealWindowID {
+            return windowID == other.windowID
+        }
+        return ownerPID == other.ownerPID && stableKey == other.stableKey
+    }
+
     public var displayTitle: String {
         if title.isEmpty || title == ownerName || title.hasPrefix("Item-") {
             return ownerName
@@ -197,6 +214,15 @@ public struct ControlItemBounds: Equatable, Sendable {
         self.toggleFrame = toggleFrame
         self.hiddenControlFrame = hiddenControlFrame
         self.alwaysHiddenControlFrame = alwaysHiddenControlFrame
+    }
+
+    /// 判断两个分隔符当前是否处于有效展开状态（macOS 27 折叠态会把 10000pt 分隔符钳位成相同的屏外占位框）
+    public var hasValidExpandedSpacers: Bool {
+        guard let h = hiddenControlFrame, let a = alwaysHiddenControlFrame else { return false }
+        return h.width > 0 && h.width < 1000
+            && a.width > 0 && a.width < 1000
+            && toggleFrame.midX > h.midX
+            && h.midX > a.midX
     }
 }
 

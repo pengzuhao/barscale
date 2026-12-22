@@ -333,9 +333,9 @@ private struct LayoutSettingsTab: View {
                             section: section,
                             items: viewModel.items(in: section),
                             images: viewModel.images,
-                            onMoveItemID: { windowIDString in
-                                guard let idNum = UInt32(windowIDString),
-                                      let found = viewModel.items.first(where: { $0.windowID == CGWindowID(idNum) })
+                            onMovePayload: { payload in
+                                guard !payload.isEmpty,
+                                      let found = viewModel.items.first(where: { $0.dragPayload == payload })
                                 else { return }
                                 viewModel.move(item: found, to: section)
                             },
@@ -355,7 +355,7 @@ private struct SectionDropBox: View {
     let section: MenuBarSection
     let items: [MenuBarItemInfo]
     let images: [CGWindowID: NSImage]
-    let onMoveItemID: (String) -> Void
+    let onMovePayload: (String) -> Void
     let onQuickMove: (MenuBarItemInfo, MenuBarSection) -> Void
 
     @State private var isTargeted: Bool = false
@@ -415,9 +415,9 @@ private struct SectionDropBox: View {
             RoundedRectangle(cornerRadius: 10)
                 .strokeBorder(isTargeted ? Color.accentColor : Color.primary.opacity(0.1), lineWidth: isTargeted ? 1.5 : 0.75)
         )
-        .dropDestination(for: String.self) { droppedIDs, _ in
-            guard let first = droppedIDs.first else { return false }
-            onMoveItemID(first)
+        .dropDestination(for: String.self) { droppedPayloads, _ in
+            guard let first = droppedPayloads.first, !first.isEmpty else { return false }
+            onMovePayload(first)
             return true
         } isTargeted: { hovering in
             isTargeted = hovering
@@ -482,7 +482,7 @@ private struct LayoutItemCard: View {
             RoundedRectangle(cornerRadius: 7)
                 .strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.75)
         )
-        .draggable(item.isImmovableSystemItem ? "" : String(item.windowID))
+        .draggable(item.isImmovableSystemItem ? "" : item.dragPayload)
     }
 }
 

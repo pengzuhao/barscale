@@ -9,6 +9,8 @@ public final class StatusBarController: NSObject {
     public static let collapsedSpacerLength: CGFloat = 10_000
     public static let expandedHiddenSpacerLength: CGFloat = 1
     public static let expandedAlwaysHiddenSpacerLength: CGFloat = 14
+    /// 布局拖拽重排期间临时给两个分隔符的宽跑道宽度，确保折叠区中缝落点绝不越界
+    public static let arrangementRunwaySpacerLength: CGFloat = 28
 
     public enum AutosaveName {
         public static let toggle = "BarScale.Toggle"
@@ -148,6 +150,13 @@ public final class StatusBarController: NSObject {
         hiddenControlItem.length = hidden ? Self.expandedHiddenSpacerLength : Self.collapsedSpacerLength
         alwaysHiddenControlItem.length = alwaysHidden ? Self.expandedAlwaysHiddenSpacerLength : Self.collapsedSpacerLength
         updateSpacerVisuals(alwaysHiddenVisible: alwaysHidden)
+    }
+
+    /// 布局重排专用：把两个分隔符临时展开到宽跑道（28pt），让折叠区与永久隐藏区之间有清晰落点
+    public func setArrangementRunwayReveal() {
+        hiddenControlItem.length = Self.arrangementRunwaySpacerLength
+        alwaysHiddenControlItem.length = Self.arrangementRunwaySpacerLength
+        updateSpacerVisuals(alwaysHiddenVisible: true)
     }
 
     public func applyCurrentLengths() {

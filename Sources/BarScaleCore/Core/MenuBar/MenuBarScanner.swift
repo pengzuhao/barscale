@@ -30,15 +30,24 @@ public final class MenuBarScanner {
     public init() {}
 
     /// 扫描全部菜单栏图标（包括被分隔符挤到屏幕外侧的折叠/永久隐藏图标）
+    /// 当分隔符处于折叠态（macOS 27 钳位占位框）时，自动借助 cachedSections 准确区分折叠区与永久隐藏区
     public func scanItems(
         controls: ControlItemBounds?,
-        excludingWindowIDs: Set<CGWindowID>
+        excludingWindowIDs: Set<CGWindowID>,
+        activeScreenFrameCG: CGRect? = nil,
+        cachedSections: [String: MenuBarSection] = [:]
     ) -> [MenuBarItemInfo] {
         let cgItems = scanViaCGWindowList(
             controls: controls,
-            excludingWindowIDs: excludingWindowIDs
+            excludingWindowIDs: excludingWindowIDs,
+            activeScreenFrameCG: activeScreenFrameCG,
+            cachedSections: cachedSections
         )
-        let axItems = scanViaAccessibilityExtras(controls: controls)
+        let axItems = scanViaAccessibilityExtras(
+            controls: controls,
+            activeScreenFrameCG: activeScreenFrameCG,
+            cachedSections: cachedSections
+        )
 
         let merged = mergeAndDeduplicate(cgItems: cgItems, axItems: axItems)
         return merged.sorted { lhs, rhs in
@@ -49,10 +58,40 @@ public final class MenuBarScanner {
         }
     }
 
+    private static func resolveSection(
+        rect: CGRect,
+        stableKey: String,
+        controls: ControlItemBounds?,
+        cachedSections: [String: MenuBarSection]
+    ) -> MenuBarSection {
+        guard let controls else { return .visible }
+        if controls.hasValidExpandedSpacers {
+            return MenuBarGeometry.classifySection(itemFrame: rect, controls: controls)
+        }
+        // 折叠态下 toggleFrame 始终准确在屏，但其左侧两个 10000pt 分隔符在 macOS 27 可能被钳位成同一占位框
+        if rect.midX >= controls.toggleFrame.minX - 1 {
+            return .visible
+        }
+        if let cached = cachedSections[stableKey], cached != .visible {
+            return cached
+        }
+        return MenuBarGeometry.classifySection(itemFrame: rect, controls: controls)
+    }
+
+    private static func belongsToActiveScreen(_ rect: CGRect, screenCG: CGRect?) -> Bool {
+        guard let screenCG else { return true }
+        // 菜单栏图标 Y 应位于当前活动屏幕顶部菜单栏带内
+        guard abs(rect.minY - screenCG.minY) <= 18 else { return false }
+        // 允许被折叠挤到当前屏左侧屏外的图标（rect.minX < screenCG.minX），但排除落在右侧另一块外接屏上的图标
+        return rect.minX < screenCG.maxX + 4
+    }
+
     /// 路径 1：基于 CGWindowListCopyWindowInfo 扫描 layer 25 窗口
     private func scanViaCGWindowList(
         controls: ControlItemBounds?,
-        excludingWindowIDs: Set<CGWindowID>
+        excludingWindowIDs: Set<CGWindowID>,
+        activeScreenFrameCG: CGRect?,
+        cachedSections: [String: MenuBarSection]
     ) -> [MenuBarItemInfo] {
         guard let rawList = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] else {
             return []
@@ -81,7 +120,8 @@ public final class MenuBarScanner {
                   rect.width >= 4,
                   rect.height >= 12,
                   rect.height <= 64,
-                  rect.width < 1200
+                  rect.width < 1200,
+                  Self.belongsToActiveScreen(rect, screenCG: activeScreenFrameCG)
             else {
                 continue
             }
@@ -92,7 +132,14 @@ public final class MenuBarScanner {
             }
 
             let bundleID = resolveBundleID(pid: ownerPID, cache: &pidBundleCache)
-            let section = controls.map { MenuBarGeometry.classifySection(itemFrame: rect, controls: $0) } ?? .visible
+            let baseKey = bundleID ?? ownerName
+            let stableKey = title.isEmpty ? baseKey : "\(baseKey)::\(title)"
+            let section = Self.resolveSection(
+                rect: rect,
+                stableKey: stableKey,
+                controls: controls,
+                cachedSections: cachedSections
+            )
             let isImmovable = Self.isImmovableItem(bundleID: bundleID, ownerName: ownerName, title: title)
 
             results.append(MenuBarItemInfo(
@@ -111,7 +158,11 @@ public final class MenuBarScanner {
     }
 
     /// 路径 2：基于 Accessibility kAXExtrasMenuBarAttribute 扫描所有运行中 App 的菜单栏项
-    private func scanViaAccessibilityExtras(controls: ControlItemBounds?) -> [MenuBarItemInfo] {
+    private func scanViaAccessibilityExtras(
+        controls: ControlItemBounds?,
+        activeScreenFrameCG: CGRect?,
+        cachedSections: [String: MenuBarSection]
+    ) -> [MenuBarItemInfo] {
         guard AXIsProcessTrusted() else { return [] }
 
         let selfPID = ProcessInfo.processInfo.processIdentifier
@@ -148,13 +199,21 @@ public final class MenuBarScanner {
                       rect.width >= 4,
                       rect.height >= 12,
                       rect.height <= 64,
-                      rect.width < 1200
+                      rect.width < 1200,
+                      Self.belongsToActiveScreen(rect, screenCG: activeScreenFrameCG)
                 else {
                     continue
                 }
 
                 let title = Self.axTitle(of: child)
-                let section = controls.map { MenuBarGeometry.classifySection(itemFrame: rect, controls: $0) } ?? .visible
+                let baseKey = bundleID ?? ownerName
+                let stableKey = title.isEmpty ? baseKey : "\(baseKey)::\(title)"
+                let section = Self.resolveSection(
+                    rect: rect,
+                    stableKey: stableKey,
+                    controls: controls,
+                    cachedSections: cachedSections
+                )
                 let isImmovable = Self.isImmovableItem(bundleID: bundleID, ownerName: ownerName, title: title)
 
                 syntheticIDCounter &+= 1

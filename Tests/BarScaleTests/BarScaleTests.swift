@@ -221,4 +221,83 @@ final class BarScaleTests: XCTestCase {
             XCTAssertFalse(IconCaptureEngine.isCompletelyTransparent(icon))
         }
     }
+
+    // MARK: - 7. Arrangement Target Math (Empty Hidden & AlwaysHidden -> Hidden)
+
+    func testDragTargetForEmptyHiddenSectionStaysStrictlyBetweenControlItems() {
+        // 宽跑道（28pt）展开，折叠区为空，两个分隔符之间仅相隔 8pt 系统间距
+        let controls = ControlItemBounds(
+            toggleFrame: CGRect(x: 1102, y: 0, width: 24, height: 32),
+            hiddenControlFrame: CGRect(x: 1066, y: 0, width: 28, height: 32),      // midX = 1080
+            alwaysHiddenControlFrame: CGRect(x: 1030, y: 0, width: 28, height: 32) // midX = 1044
+        )
+
+        // 从常驻区拖入空的折叠区：必须严格位于 always.midX(1044) 与 hidden.midX(1080) 之间，绝不越界进永久隐藏区
+        let fromVisible = MenuBarGeometry.dragTargetX(
+            for: .hidden,
+            sourceSection: .visible,
+            controls: controls,
+            safeMinX: 870,
+            safeMaxX: 1490
+        )
+        XCTAssertGreaterThan(fromVisible, 1044 + 8)
+        XCTAssertLessThan(fromVisible, 1080 - 8)
+
+        // 从永久隐藏区拖回空的折叠区：同样必须严格落入两分隔符中缝，越过 always.midX 且不越过 hidden.midX
+        let fromAlwaysHidden = MenuBarGeometry.dragTargetX(
+            for: .hidden,
+            sourceSection: .alwaysHidden,
+            controls: controls,
+            safeMinX: 870,
+            safeMaxX: 1490
+        )
+        XCTAssertGreaterThan(fromAlwaysHidden, 1044 + 10)
+        XCTAssertLessThan(fromAlwaysHidden, 1080 - 6)
+    }
+
+    func testDragTargetForNonEmptyHiddenSectionCentersInGap() {
+        // 折叠区已有 1 个图标，always.maxX=1020, hidden.minX=1070
+        let controls = ControlItemBounds(
+            toggleFrame: CGRect(x: 1106, y: 0, width: 24, height: 32),
+            hiddenControlFrame: CGRect(x: 1070, y: 0, width: 28, height: 32),
+            alwaysHiddenControlFrame: CGRect(x: 992, y: 0, width: 28, height: 32)
+        )
+
+        let targetX = MenuBarGeometry.dragTargetX(
+            for: .hidden,
+            sourceSection: .alwaysHidden,
+            controls: controls,
+            safeMinX: 870,
+            safeMaxX: 1490
+        )
+        XCTAssertEqual(targetX, 1045, accuracy: 0.5)
+    }
+
+    func testClassifySectionTreatsItemRightOfHiddenControlAsVisible() {
+        let controls = ControlItemBounds(
+            toggleFrame: CGRect(x: 1140, y: 0, width: 24, height: 32),
+            hiddenControlFrame: CGRect(x: 1080, y: 0, width: 28, height: 32),
+            alwaysHiddenControlFrame: CGRect(x: 1020, y: 0, width: 28, height: 32)
+        )
+        // 位于 hiddenControl 右侧、toggle 左侧的图标在折叠时不会被挤出屏外，属于 visible
+        let betweenHiddenAndToggle = CGRect(x: 1110, y: 0, width: 24, height: 32)
+        XCTAssertEqual(MenuBarGeometry.classifySection(itemFrame: betweenHiddenAndToggle, controls: controls), .visible)
+    }
+
+    func testControlBoundsDetectsMacOS27ClampedCollapsedSpacers() {
+        // 实测 macOS 27 折叠态会把两个 10000pt 分隔符同时钳位成 (-1574, 0, 5006, 33)
+        let clampedCollapsed = ControlItemBounds(
+            toggleFrame: CGRect(x: 2824, y: -1, width: 28, height: 33),
+            hiddenControlFrame: CGRect(x: -1574, y: 0, width: 5006, height: 33),
+            alwaysHiddenControlFrame: CGRect(x: -1574, y: 0, width: 5006, height: 33)
+        )
+        XCTAssertFalse(clampedCollapsed.hasValidExpandedSpacers)
+
+        let validExpanded = ControlItemBounds(
+            toggleFrame: CGRect(x: 2824, y: 0, width: 28, height: 33),
+            hiddenControlFrame: CGRect(x: 2788, y: 0, width: 28, height: 33),
+            alwaysHiddenControlFrame: CGRect(x: 2710, y: 0, width: 28, height: 33)
+        )
+        XCTAssertTrue(validExpanded.hasValidExpandedSpacers)
+    }
 }

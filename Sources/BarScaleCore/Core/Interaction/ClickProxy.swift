@@ -43,10 +43,14 @@ public final class ClickProxy {
 
         try? await Task.sleep(for: .milliseconds(90))
 
-        // 重新扫描目标图标展开后的最新在屏位置
+        // 重新扫描目标图标展开后的最新在屏位置（不依赖 AX 合成 windowID）
         let controls = statusBar.currentControlBounds()
-        let refreshed = scanner.scanItems(controls: controls, excludingWindowIDs: statusBar.ownWindowIDs)
-        let liveItem = refreshed.first(where: { $0.windowID == item.windowID })
+        let refreshed = scanner.scanItems(
+            controls: controls,
+            excludingWindowIDs: statusBar.ownWindowIDs,
+            activeScreenFrameCG: screenCG
+        )
+        let liveItem = refreshed.first(where: { $0.matchesIdentity(of: item) })
             ?? refreshed.first(where: { $0.stableKey == item.stableKey })
             ?? item
 

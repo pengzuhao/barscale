@@ -7,7 +7,9 @@ public enum ArrangementError: LocalizedError, Sendable {
     case missingAccessibilityPermission
     case immovableSystemItem
     case controlBoundsUnavailable
-    case itemNotVisibleForDrag
+    case itemNotVisibleForDrag(String)
+    case itemBlockedByNotch(String)
+    case moveDidNotTakeEffect(item: String, target: MenuBarSection, actual: MenuBarSection)
     case operationInProgress
 
     public var errorDescription: String? {
@@ -18,22 +20,26 @@ public enum ArrangementError: LocalizedError, Sendable {
             return "该图标为系统固定项，macOS 不允许移动其位置。"
         case .controlBoundsUnavailable:
             return "无法定位 BarScale 分隔符坐标，请确认菜单栏可见后重试。"
-        case .itemNotVisibleForDrag:
-            return "该图标当前仍处于屏幕可见区域外，建议先收窄菜单栏图标间距或在外接屏调整。"
+        case .itemNotVisibleForDrag(let name):
+            return "「\(name)」展开后仍位于当前屏幕可见区之外，建议先收窄菜单栏图标间距或在无刘海外接屏调整。"
+        case .itemBlockedByNotch(let name):
+            return "「\(name)」展开后位于屏幕刘海遮挡区域，macOS 无法对其执行模拟拖拽；请先将部分常驻图标移入折叠区或收窄间距后再试。"
+        case .moveDidNotTakeEffect(let name, let target, let actual):
+            return "未能将「\(name)」移至\(target.displayName)（当前仍在\(actual.displayName)）。可尝试按住 ⌘ 直接在顶部菜单栏手动拖动，或检查空间是否被刘海占满。"
         case .operationInProgress:
             return "正在执行另一项重排操作，请稍后再试。"
         }
     }
 }
 
-/// 负责合成平滑、可恢复光标位置的 ⌘+拖拽 CGEvent，用于可视化三栏重排与临时提位
+/// 负责合成平滑、带 Command 键状态同步与落点核验的 ⌘+拖拽 CGEvent
 @MainActor
 public final class ArrangementEngine {
     public private(set) var isBusy: Bool = false
 
     public init() {}
 
-    /// 将目标图标移动到指定分区（常驻区 / 折叠区 / 永久隐藏区）
+    /// 将目标图标移动到指定分区（常驻区 / 折叠区 / 永久隐藏区），并核验真实落区
     public func moveItem(
         _ item: MenuBarItemInfo,
         to targetSection: MenuBarSection,
@@ -53,89 +59,131 @@ public final class ArrangementEngine {
         isBusy = true
         defer { isBusy = false }
 
-        let wasHiddenExpanded = statusBar.isHiddenInlineExpanded
-        let wasAlwaysExpanded = statusBar.isAlwaysHiddenExpanded
-
-        // 临时展开分隔符，让被隐藏的图标进入可视菜单栏区域以便完成 ⌘+拖拽
-        statusBar.setTemporaryReveal(hidden: true, alwaysHidden: true)
-        try? await Task.sleep(for: .milliseconds(120))
+        // 打开宽跑道分隔符，让所有隐藏图标展开且两个分隔符之间有明确的落点安全区
+        statusBar.setArrangementRunwayReveal()
+        try? await Task.sleep(for: .milliseconds(180))
 
         defer {
-            statusBar.setTemporaryReveal(hidden: wasHiddenExpanded, alwaysHidden: wasAlwaysExpanded)
             statusBar.applyCurrentLengths()
         }
 
-        guard let controls = statusBar.currentControlBounds() else {
-            throw ArrangementError.controlBoundsUnavailable
-        }
+        let activeScreen = statusBar.activeScreen
+        let activeScreenCG = StatusBarController.appKitToCG(activeScreen.frame)
+        let notchRightX = activeScreen.auxiliaryTopRightArea?.minX
+        let safeMinX = max(activeScreenCG.minX + 16, (notchRightX ?? activeScreenCG.minX) + 10)
+        let safeMaxX = activeScreenCG.maxX - 24
 
-        // 重新扫描以拿到展开后的最新坐标
-        let refreshedItems = scanner.scanItems(controls: controls, excludingWindowIDs: statusBar.ownWindowIDs)
-        let currentItem = refreshedItems.first(where: { $0.windowID == item.windowID })
-            ?? refreshedItems.first(where: { $0.stableKey == item.stableKey })
-            ?? item
+        // 最多尝试 2 次：第 1 次按精确计算落点，若因目标图标宽度或系统吸附未命中则微调重试
+        var lastObservedSection = item.section
+        let nudgeAttempts: [CGFloat] = [0, targetSection == .hidden ? 8 : 12]
 
-        let activeScreenFrame = StatusBarController.appKitToCG(statusBar.activeScreen.frame)
-        guard currentItem.frame.midX >= activeScreenFrame.minX,
-              currentItem.frame.midX <= activeScreenFrame.maxX
-        else {
-            throw ArrangementError.itemNotVisibleForDrag
-        }
-
-        let targetX = computeTargetX(
-            for: targetSection,
-            controls: controls,
-            screenFrameCG: activeScreenFrame
-        )
-        let startPoint = CGPoint(x: currentItem.frame.midX, y: currentItem.frame.midY)
-        let endPoint = CGPoint(x: targetX, y: currentItem.frame.midY)
-
-        await performCommandDrag(from: startPoint, to: endPoint)
-        try? await Task.sleep(for: .milliseconds(100))
-    }
-
-    /// 供 ClickProxy 临时将某个图标移到 toggle 左侧可见位置或归位
-    public func dragRaw(from start: CGPoint, to end: CGPoint) async {
-        guard AXIsProcessTrusted(), !isBusy else { return }
-        isBusy = true
-        defer { isBusy = false }
-        await performCommandDrag(from: start, to: end)
-    }
-
-    private func computeTargetX(
-        for section: MenuBarSection,
-        controls: ControlItemBounds,
-        screenFrameCG: CGRect
-    ) -> CGFloat {
-        switch section {
-        case .visible:
-            // 放到 toggle 按钮右侧（常驻区最左端）
-            return min(screenFrameCG.maxX - 30, controls.toggleFrame.maxX + 14)
-        case .hidden:
-            // 放到 toggle 按钮左侧、alwaysHidden 分隔符右侧
-            return max(screenFrameCG.minX + 40, controls.toggleFrame.minX - 18)
-        case .alwaysHidden:
-            if let alwaysFrame = controls.alwaysHiddenControlFrame,
-               alwaysFrame.minX > screenFrameCG.minX + 24 {
-                return alwaysFrame.minX - 18
+        for (attemptIdx, nudge) in nudgeAttempts.enumerated() {
+            guard let controls = statusBar.currentControlBounds() else {
+                throw ArrangementError.controlBoundsUnavailable
             }
-            return max(screenFrameCG.minX + 30, controls.toggleFrame.minX - 60)
+
+            let refreshedItems = scanner.scanItems(
+                controls: controls,
+                excludingWindowIDs: statusBar.ownWindowIDs,
+                activeScreenFrameCG: activeScreenCG
+            )
+
+            guard let currentItem = Self.locateItem(item, in: refreshedItems) else {
+                throw ArrangementError.itemNotVisibleForDrag(item.displayTitle)
+            }
+
+            if currentItem.section == targetSection {
+                BarScaleLogger.log("moveItem: \(item.displayTitle) already in \(targetSection.rawValue)")
+                return
+            }
+
+            if let notchRightX, currentItem.frame.midX < notchRightX + 2 {
+                BarScaleLogger.log("moveItem blocked by notch: \(item.displayTitle) frame=\(currentItem.frame) notchRightX=\(notchRightX)")
+                throw ArrangementError.itemBlockedByNotch(item.displayTitle)
+            }
+
+            guard currentItem.frame.midX >= activeScreenCG.minX,
+                  currentItem.frame.midX <= activeScreenCG.maxX
+            else {
+                BarScaleLogger.log("moveItem out of screen: \(item.displayTitle) frame=\(currentItem.frame) screen=\(activeScreenCG)")
+                throw ArrangementError.itemNotVisibleForDrag(item.displayTitle)
+            }
+
+            let targetX = MenuBarGeometry.dragTargetX(
+                for: targetSection,
+                sourceSection: currentItem.section,
+                controls: controls,
+                safeMinX: safeMinX,
+                safeMaxX: safeMaxX,
+                nudgeOffset: nudge
+            )
+
+            let startPoint = CGPoint(x: currentItem.frame.midX, y: currentItem.frame.midY)
+            let endPoint = CGPoint(x: targetX, y: currentItem.frame.midY)
+
+            BarScaleLogger.log(
+                "moveItem attempt #\(attemptIdx + 1): \(currentItem.displayTitle) \(currentItem.section.rawValue)->\(targetSection.rawValue) " +
+                "start=\(startPoint) end=\(endPoint) toggle=\(controls.toggleFrame) hidden=\(String(describing: controls.hiddenControlFrame)) always=\(String(describing: controls.alwaysHiddenControlFrame))"
+            )
+
+            await performCommandDrag(from: startPoint, to: endPoint)
+            try? await Task.sleep(for: .milliseconds(160))
+
+            // 拖拽后实时复扫核验是否真正落入目标分区
+            if let postControls = statusBar.currentControlBounds() {
+                let postItems = scanner.scanItems(
+                    controls: postControls,
+                    excludingWindowIDs: statusBar.ownWindowIDs,
+                    activeScreenFrameCG: activeScreenCG
+                )
+                if let moved = Self.locateItem(item, in: postItems) {
+                    lastObservedSection = moved.section
+                    BarScaleLogger.log("moveItem post-scan: \(moved.displayTitle) frame=\(moved.frame) section=\(moved.section.rawValue)")
+                    if moved.section == targetSection {
+                        return
+                    }
+                }
+            }
         }
+
+        throw ArrangementError.moveDidNotTakeEffect(
+            item: item.displayTitle,
+            target: targetSection,
+            actual: lastObservedSection
+        )
+    }
+
+    private static func locateItem(_ target: MenuBarItemInfo, in items: [MenuBarItemInfo]) -> MenuBarItemInfo? {
+        if target.hasRealWindowID,
+           let exact = items.first(where: { $0.hasRealWindowID && $0.windowID == target.windowID }) {
+            return exact
+        }
+        let sameIdentity = items.filter { $0.ownerPID == target.ownerPID && $0.stableKey == target.stableKey }
+        if sameIdentity.count == 1 {
+            return sameIdentity[0]
+        }
+        if sameIdentity.count > 1 {
+            return sameIdentity.min(by: { abs($0.frame.midX - target.frame.midX) < abs($1.frame.midX - target.frame.midX) })
+        }
+        return items.first(where: { $0.stableKey == target.stableKey })
     }
 
     private func performCommandDrag(from start: CGPoint, to end: CGPoint) async {
         let originalCursor = CGEvent(source: nil)?.location
         guard let source = CGEventSource(stateID: .hidSystemState) else { return }
 
-        // 1. 移动到起点并按下 ⌘ + 左键
+        // 1. 先移到起点并显式按下 Command 键（flagsChanged + keyDown），确保 MenuBarAgent 与事件监听 App 都识别为 ⌘+拖拽
         postMouseEvent(source: source, type: .mouseMoved, at: start, flags: [])
-        try? await Task.sleep(for: .milliseconds(20))
+        try? await Task.sleep(for: .milliseconds(25))
+
+        postCommandKey(source: source, keyDown: true)
+        try? await Task.sleep(for: .milliseconds(35))
 
         postMouseEvent(source: source, type: .leftMouseDown, at: start, flags: .maskCommand)
-        try? await Task.sleep(for: .milliseconds(45))
+        try? await Task.sleep(for: .milliseconds(60))
 
-        // 2. 分段插值平滑拖拽，防止 WindowServer 丢弃瞬移事件
-        let steps = 12
+        // 2. 平滑插值拖拽
+        let steps = 16
         for step in 1...steps {
             let t = CGFloat(step) / CGFloat(steps)
             let point = CGPoint(
@@ -143,16 +191,27 @@ public final class ArrangementEngine {
                 y: start.y + (end.y - start.y) * t
             )
             postMouseEvent(source: source, type: .leftMouseDragged, at: point, flags: .maskCommand)
-            try? await Task.sleep(for: .milliseconds(12))
+            try? await Task.sleep(for: .milliseconds(14))
         }
 
-        // 3. 抬起左键并恢复光标
-        try? await Task.sleep(for: .milliseconds(30))
+        // 3. 在落点稍作停顿让菜单栏完成让位动画，再松开左键与 Command 键
+        try? await Task.sleep(for: .milliseconds(55))
         postMouseEvent(source: source, type: .leftMouseUp, at: end, flags: .maskCommand)
+        try? await Task.sleep(for: .milliseconds(30))
+
+        postCommandKey(source: source, keyDown: false)
         try? await Task.sleep(for: .milliseconds(25))
 
         if let originalCursor {
             CGWarpMouseCursorPosition(originalCursor)
+        }
+    }
+
+    private func postCommandKey(source: CGEventSource, keyDown: Bool) {
+        // keyCode 55 = Left Command (kVK_Command)
+        if let keyEvent = CGEvent(keyboardEventSource: source, virtualKey: 55, keyDown: keyDown) {
+            keyEvent.flags = keyDown ? .maskCommand : []
+            keyEvent.post(tap: .cghidEventTap)
         }
     }
 
@@ -162,12 +221,11 @@ public final class ArrangementEngine {
         at point: CGPoint,
         flags: CGEventFlags
     ) {
-        let button: CGMouseButton = .left
         guard let event = CGEvent(
             mouseEventSource: source,
             mouseType: type,
             mouseCursorPosition: point,
-            mouseButton: button
+            mouseButton: .left
         ) else {
             return
         }

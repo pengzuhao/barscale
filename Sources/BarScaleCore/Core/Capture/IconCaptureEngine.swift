@@ -57,12 +57,19 @@ public final class IconCaptureEngine {
             let scWindowsByID = Dictionary(
                 uniqueKeysWithValues: content.windows.map { ($0.windowID, $0) }
             )
+            // macOS 26/27 MenuBarAgent 独立菜单栏窗口（透明背景，不含桌面壁纸底色）
+            let menuBarHostWindows = content.windows.filter { win in
+                win.windowLayer == 24 &&
+                win.frame.height >= 20 &&
+                win.frame.height <= 48 &&
+                (win.owningApplication?.applicationName == "MenuBarAgent" || win.title == "Menubar")
+            }
             let displays = content.displays
             let effectiveScale = max(1.0, scaleFactor)
 
             for item in items {
                 // 路径 A：命中独立 SCWindow（windowID 非 AX 合成 ID）
-                if item.windowID < 0xF000_0000, let scWindow = scWindowsByID[item.windowID] {
+                if item.hasRealWindowID, let scWindow = scWindowsByID[item.windowID] {
                     let filter = SCContentFilter(desktopIndependentWindow: scWindow)
                     let config = SCStreamConfiguration()
                     config.width = max(1, Int(ceil(item.frame.width * effectiveScale)))
@@ -85,7 +92,41 @@ public final class IconCaptureEngine {
                     }
                 }
 
-                // 路径 B：针对在屏可见区域内的合成状态项（如 macOS 27 MenuBarAgent），按 display sourceRect 裁切
+                // 路径 B1：从 MenuBarAgent 独立窗口按 sourceRect 裁切（无桌面壁纸色块渗透）
+                if let hostWindow = menuBarHostWindows.first(where: { $0.frame.intersects(item.frame) }) {
+                    let localRect = CGRect(
+                        x: item.frame.origin.x - hostWindow.frame.origin.x,
+                        y: item.frame.origin.y - hostWindow.frame.origin.y,
+                        width: item.frame.width,
+                        height: item.frame.height
+                    ).intersection(CGRect(origin: .zero, size: hostWindow.frame.size))
+
+                    if localRect.width >= 4, localRect.height >= 10 {
+                        let filter = SCContentFilter(desktopIndependentWindow: hostWindow)
+                        let config = SCStreamConfiguration()
+                        config.sourceRect = localRect
+                        config.width = max(1, Int(ceil(localRect.width * effectiveScale)))
+                        config.height = max(1, Int(ceil(localRect.height * effectiveScale)))
+                        config.scalesToFit = false
+                        config.showsCursor = false
+                        config.backgroundColor = .clear
+
+                        if let cgImage = try? await SCScreenshotManager.captureImage(
+                            contentFilter: filter,
+                            configuration: config
+                        ), !Self.isCompletelyTransparent(cgImage) {
+                            let nsImage = NSImage(
+                                cgImage: cgImage,
+                                size: NSSize(width: localRect.width, height: localRect.height)
+                            )
+                            cache[item.stableKey] = nsImage
+                            result[item.windowID] = nsImage
+                            continue
+                        }
+                    }
+                }
+
+                // 路径 B2：若独立宿主窗口未渲染该图标，则按 display sourceRect 裁切兜底
                 if let targetDisplay = displays.first(where: { $0.frame.intersects(item.frame) }) {
                     let localRect = CGRect(
                         x: item.frame.origin.x - targetDisplay.frame.origin.x,

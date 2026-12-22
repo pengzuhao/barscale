@@ -74,7 +74,6 @@ public enum MenuBarGeometry {
         hasScreenRecordingPermission: Bool,
         hasOffscreenOrClippedHiddenItems: Bool = false
     ) -> Bool {
-        // 无屏幕录制权限时，悬浮栏无法渲染真实图标画面，在 auto 模式下平滑降级为原地展开
         switch mode {
         case .alwaysInline:
             return false
@@ -93,12 +92,21 @@ public enum MenuBarGeometry {
     }
 
     /// 按 3 个 BarScale 控制项的水平位置，判定单个菜单栏图标归属分区
+    /// 真实折叠边界：hiddenControlItem 展开到 10000pt 时，其左侧全部隐藏、其右侧全部保持可见
     public static func classifySection(
         itemFrame: CGRect,
         controls: ControlItemBounds
     ) -> MenuBarSection {
         let midX = itemFrame.midX
-        if midX >= controls.toggleFrame.minX - 1 {
+
+        let visibleBoundaryX: CGFloat
+        if let hiddenFrame = controls.hiddenControlFrame {
+            visibleBoundaryX = min(controls.toggleFrame.minX, hiddenFrame.maxX)
+        } else {
+            visibleBoundaryX = controls.toggleFrame.minX
+        }
+
+        if midX >= visibleBoundaryX - 1 {
             return .visible
         }
         if let alwaysFrame = controls.alwaysHiddenControlFrame,
@@ -106,6 +114,52 @@ public enum MenuBarGeometry {
             return .alwaysHidden
         }
         return .hidden
+    }
+
+    /// 计算将图标拖入目标分区时的精确落点 X（基于三个控制项的实时真实坐标，绝不硬编码偏移）
+    /// 前提：拖拽前两个分隔符均已切为宽跑道（如 28pt），保证 `alwaysFrame.midX` 与 `hiddenFrame.midX` 之间有充足安全间隙
+    public static func dragTargetX(
+        for targetSection: MenuBarSection,
+        sourceSection: MenuBarSection,
+        controls: ControlItemBounds,
+        safeMinX: CGFloat,
+        safeMaxX: CGFloat,
+        nudgeOffset: CGFloat = 0
+    ) -> CGFloat {
+        let rawX: CGFloat
+        switch targetSection {
+        case .visible:
+            // 明确落到 toggle 按钮右侧，保证在常驻区
+            rawX = controls.toggleFrame.maxX + 14 + nudgeOffset
+
+        case .hidden:
+            // 必须严格落在 alwaysHiddenControlItem.midX 右侧 且 hiddenControlItem.midX 左侧
+            let rightBound = controls.hiddenControlFrame?.minX ?? controls.toggleFrame.minX
+            if let alwaysFrame = controls.alwaysHiddenControlFrame {
+                let leftBound = alwaysFrame.maxX
+                if rightBound > leftBound + 6 {
+                    // 折叠区已有图标或有宽空隙：落在间隙中点（或按来源方向微调偏向内侧）
+                    let mid = (leftBound + rightBound) / 2
+                    rawX = mid + nudgeOffset
+                } else {
+                    // 折叠区为空，两个宽分隔符紧邻：正中缝隙处距离左右两个 midX 均 >= 14pt
+                    let seam = (leftBound + rightBound) / 2
+                    let directionalBias: CGFloat = (sourceSection == .alwaysHidden) ? 3 : -3
+                    rawX = seam + directionalBias + nudgeOffset
+                }
+            } else {
+                rawX = rightBound - 14 + nudgeOffset
+            }
+
+        case .alwaysHidden:
+            if let alwaysFrame = controls.alwaysHiddenControlFrame {
+                rawX = alwaysFrame.minX - 16 - nudgeOffset
+            } else {
+                rawX = controls.toggleFrame.minX - 60 - nudgeOffset
+            }
+        }
+
+        return min(max(rawX, safeMinX), safeMaxX)
     }
 
     /// 计算第二行悬浮栏在 AppKit 屏幕坐标系（左下角原点）中的锚定位置
@@ -116,10 +170,8 @@ public enum MenuBarGeometry {
         gapBelowMenuBar: CGFloat = 6,
         horizontalMargin: CGFloat = 10
     ) -> CGPoint {
-        // 紧贴当前屏菜单栏（visibleFrame.maxY 即菜单栏底边）下方
         let y = screenVisibleFrame.maxY - panelSize.height - gapBelowMenuBar
 
-        // 默认以 toggle 图标中心对齐，同时限制不超出当前屏幕左右边界
         let idealX = toggleFrameAppKit.midX - panelSize.width / 2
         let minX = screenVisibleFrame.minX + horizontalMargin
         let maxX = max(minX, screenVisibleFrame.maxX - panelSize.width - horizontalMargin)
