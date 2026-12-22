@@ -243,7 +243,21 @@ final class BarScaleTests: XCTestCase {
     }
 
     @MainActor
-    func testTriggerManagerHoverEnterAndLeaveStateMachine() throws {
+    func testTriggerManagerHoverEnterAndLeaveStateMachine() {
+        final class MockPointerTarget: TriggerPointerTarget {
+            var isAnyExpanded: Bool = false
+            let toggleRect = NSRect(x: 2767, y: 948, width: 40, height: 34)
+            let stripRect = NSRect(x: 1512, y: 938, width: 1920, height: 46)
+
+            func isCursorOverToggle(_ mouseLocation: NSPoint) -> Bool {
+                toggleRect.contains(mouseLocation)
+            }
+
+            func isCursorInAnyMenuBarStrip(_ mouseLocation: NSPoint, verticalGrace: CGFloat) -> Bool {
+                stripRect.contains(mouseLocation)
+            }
+        }
+
         let suiteName = "com.barscale.tests.hover.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -253,77 +267,69 @@ final class BarScaleTests: XCTestCase {
         store.hoverDelaySeconds = 0.15
         store.hoverLeaveHideDelaySeconds = 0.45
 
-        let statusBar = StatusBarController(settings: store)
-        defer { statusBar.shutdown() }
-        let trigger = TriggerManager(settings: store, statusBar: statusBar)
+        let mockTarget = MockPointerTarget()
+        let trigger = TriggerManager(settings: store, statusBar: mockTarget, installEventMonitors: false)
         defer { trigger.shutdown() }
 
-        RunLoop.main.run(until: Date().addingTimeInterval(0.35))
-        statusBar.collapseAll()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
-
-        let hitRects = statusBar.toggleHitRectsOnAllScreens()
-        try XCTSkipIf(hitRects.isEmpty, "Skipped on headless CI runner without WindowServer")
-        let firstRect = hitRects[0]
-        let toggleCenter = NSPoint(x: firstRect.midX, y: firstRect.midY)
-        let outsidePoint = NSPoint(x: firstRect.midX, y: firstRect.minY - 200)
+        let toggleCenter = NSPoint(x: mockTarget.toggleRect.midX, y: mockTarget.toggleRect.midY)
+        let stripPoint = NSPoint(x: mockTarget.toggleRect.midX - 120, y: mockTarget.toggleRect.midY)
+        let outsidePoint = NSPoint(x: mockTarget.toggleRect.midX, y: 500)
 
         var expandCount = 0
         var collapseCount = 0
         trigger.onHoverExpandTriggered = {
             expandCount += 1
-            statusBar.setHiddenExpanded(true)
+            mockTarget.isAnyExpanded = true
             trigger.notifyExpanded(source: .hover)
         }
         trigger.onAutoRehideTriggered = {
             collapseCount += 1
-            statusBar.collapseAll()
+            mockTarget.isAnyExpanded = false
             trigger.notifyCollapsed()
         }
 
         let t0 = Date()
-        trigger.evaluatePointerPosition(toggleCenter, now: t0)
-        trigger.evaluatePointerPosition(toggleCenter, now: t0.addingTimeInterval(0.05))
+        trigger.evaluatePointerPosition(toggleCenter, now: t0, pressedButtons: 0)
+        trigger.evaluatePointerPosition(toggleCenter, now: t0.addingTimeInterval(0.05), pressedButtons: 0)
         XCTAssertEqual(expandCount, 0)
 
-        trigger.evaluatePointerPosition(toggleCenter, now: t0.addingTimeInterval(0.20))
+        trigger.evaluatePointerPosition(toggleCenter, now: t0.addingTimeInterval(0.20), pressedButtons: 0)
         XCTAssertEqual(expandCount, 1)
-        XCTAssertTrue(statusBar.isHiddenExpanded)
+        XCTAssertTrue(mockTarget.isAnyExpanded)
 
-        let stripPoint = NSPoint(x: max(10, toggleCenter.x - 120), y: toggleCenter.y)
-        trigger.evaluatePointerPosition(stripPoint, now: t0.addingTimeInterval(1.0))
+        trigger.evaluatePointerPosition(stripPoint, now: t0.addingTimeInterval(1.0), pressedButtons: 0)
         XCTAssertEqual(collapseCount, 0)
 
-        trigger.evaluatePointerPosition(outsidePoint, now: t0.addingTimeInterval(1.5))
-        trigger.evaluatePointerPosition(outsidePoint, now: t0.addingTimeInterval(1.7))
+        trigger.evaluatePointerPosition(outsidePoint, now: t0.addingTimeInterval(1.5), pressedButtons: 0)
+        trigger.evaluatePointerPosition(outsidePoint, now: t0.addingTimeInterval(1.7), pressedButtons: 0)
         XCTAssertEqual(collapseCount, 0)
 
-        trigger.evaluatePointerPosition(outsidePoint, now: t0.addingTimeInterval(2.05))
+        trigger.evaluatePointerPosition(outsidePoint, now: t0.addingTimeInterval(2.05), pressedButtons: 0)
         XCTAssertEqual(collapseCount, 1)
-        XCTAssertFalse(statusBar.isHiddenExpanded)
+        XCTAssertFalse(mockTarget.isAnyExpanded)
 
         // Hotkey expansion (including all-3-sections AlwaysHidden) MUST NOT snap shut in 0.45s
         // even when expandTriggerMode == .hover and cursor is outside the menu bar!
         store.expandTriggerMode = .hover
-        statusBar.setAlwaysHiddenExpanded(true)
+        mockTarget.isAnyExpanded = true
         trigger.notifyExpanded(source: .hotkey)
 
-        trigger.evaluatePointerPosition(outsidePoint, now: t0.addingTimeInterval(3.0))
-        trigger.evaluatePointerPosition(outsidePoint, now: t0.addingTimeInterval(4.5))
+        trigger.evaluatePointerPosition(outsidePoint, now: t0.addingTimeInterval(3.0), pressedButtons: 0)
+        trigger.evaluatePointerPosition(outsidePoint, now: t0.addingTimeInterval(4.5), pressedButtons: 0)
         XCTAssertEqual(collapseCount, 1, "Hotkey expand must stay open while cursor has never entered menu bar")
-        XCTAssertTrue(statusBar.isAlwaysHiddenExpanded)
+        XCTAssertTrue(mockTarget.isAnyExpanded)
 
         // Once cursor moves UP into menu bar and then leaves, it smoothly collapses after hoverLeaveHideDelaySeconds
-        trigger.evaluatePointerPosition(stripPoint, now: t0.addingTimeInterval(5.0))
+        trigger.evaluatePointerPosition(stripPoint, now: t0.addingTimeInterval(5.0), pressedButtons: 0)
         XCTAssertEqual(collapseCount, 1)
-        trigger.evaluatePointerPosition(outsidePoint, now: t0.addingTimeInterval(5.2))
-        trigger.evaluatePointerPosition(outsidePoint, now: t0.addingTimeInterval(5.8))
+        trigger.evaluatePointerPosition(outsidePoint, now: t0.addingTimeInterval(5.2), pressedButtons: 0)
+        trigger.evaluatePointerPosition(outsidePoint, now: t0.addingTimeInterval(5.8), pressedButtons: 0)
         XCTAssertEqual(collapseCount, 2)
-        XCTAssertFalse(statusBar.isAnyExpanded)
+        XCTAssertFalse(mockTarget.isAnyExpanded)
 
         store.expandTriggerMode = .click
-        trigger.evaluatePointerPosition(toggleCenter, now: t0.addingTimeInterval(6.5))
-        trigger.evaluatePointerPosition(toggleCenter, now: t0.addingTimeInterval(7.0))
+        trigger.evaluatePointerPosition(toggleCenter, now: t0.addingTimeInterval(6.5), pressedButtons: 0)
+        trigger.evaluatePointerPosition(toggleCenter, now: t0.addingTimeInterval(7.0), pressedButtons: 0)
         XCTAssertEqual(expandCount, 1)
     }
 }

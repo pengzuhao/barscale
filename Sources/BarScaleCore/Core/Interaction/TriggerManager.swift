@@ -9,6 +9,16 @@ public enum ExpandSource: Equatable, Sendable {
     case hotkey
 }
 
+/// 指针与展开状态查询协议（使 TriggerManager 无需 WindowServer 即可在无头 CI 完整单元测试）
+@MainActor
+public protocol TriggerPointerTarget: AnyObject {
+    var isAnyExpanded: Bool { get }
+    func isCursorOverToggle(_ mouseLocation: NSPoint) -> Bool
+    func isCursorInAnyMenuBarStrip(_ mouseLocation: NSPoint, verticalGrace: CGFloat) -> Bool
+}
+
+extension StatusBarController: TriggerPointerTarget {}
+
 /// 多屏悬停（Hover）与自动收起管理器：
 /// - 悬停展开（`.hover`）：光标离开顶部菜单栏后按 `hoverLeaveHideDelaySeconds` 平滑收起（点击图标下拉菜单时暂停）
 /// - 快捷键/点击展开（`.hotkey` / `.click`）：即使当前处于纯 Hover 模式，也绝不因光标不在菜单栏而 0.45s 闪关；
@@ -16,7 +26,7 @@ public enum ExpandSource: Equatable, Sendable {
 @MainActor
 public final class TriggerManager {
     private let settings: SettingsStore
-    private weak var statusBar: StatusBarController?
+    private weak var target: TriggerPointerTarget?
 
     public var onHoverExpandTriggered: (() -> Void)?
     public var onAutoRehideTriggered: (() -> Void)?
@@ -36,13 +46,15 @@ public final class TriggerManager {
     private var clickedInsideMenuBarSinceExpand: Bool = false
     private var cancellables: Set<AnyCancellable> = []
 
-    public init(settings: SettingsStore, statusBar: StatusBarController) {
+    public init(settings: SettingsStore, statusBar: TriggerPointerTarget, installEventMonitors: Bool = true) {
         self.settings = settings
-        self.statusBar = statusBar
+        self.target = statusBar
 
-        setupMonitors()
-        bindSettings()
-        updateHoverWatcherLifecycle()
+        if installEventMonitors {
+            setupMonitors()
+            updateHoverWatcherLifecycle()
+        }
+        bindSettings(installTimers: installEventMonitors)
     }
 
     public func shutdown() {
@@ -77,13 +89,15 @@ public final class TriggerManager {
         updateHoverWatcherLifecycle()
     }
 
-    private func bindSettings() {
+    private func bindSettings(installTimers: Bool) {
         settings.$expandTriggerMode
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 self?.hoverEnterStartTime = nil
                 self?.hoverLeaveStartTime = nil
-                self?.updateHoverWatcherLifecycle()
+                if installTimers {
+                    self?.updateHoverWatcherLifecycle()
+                }
             }
             .store(in: &cancellables)
     }
@@ -117,7 +131,7 @@ public final class TriggerManager {
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             if event.keyCode == 53 { // Esc
                 Task { @MainActor in
-                    guard let self, self.statusBar?.isAnyExpanded == true else { return }
+                    guard let self, self.target?.isAnyExpanded == true else { return }
                     self.onAutoRehideTriggered?()
                 }
             }
@@ -132,7 +146,7 @@ public final class TriggerManager {
             Task { @MainActor in
                 guard let self,
                       self.settings.rehideOnAppSwitch,
-                      let sb = self.statusBar,
+                      let sb = self.target,
                       sb.isAnyExpanded
                 else { return }
                 self.onAutoRehideTriggered?()
@@ -165,10 +179,10 @@ public final class TriggerManager {
     }
 
     /// 核心指针状态机（支持单元测试注入坐标与时间戳）
-    public func evaluatePointerPosition(_ mouseLoc: NSPoint, now: Date = Date()) {
-        guard let sb = statusBar else { return }
+    public func evaluatePointerPosition(_ mouseLoc: NSPoint, now: Date = Date(), pressedButtons: Int = NSEvent.pressedMouseButtons) {
+        guard let sb = target else { return }
 
-        if NSEvent.pressedMouseButtons != 0 {
+        if pressedButtons != 0 {
             hoverEnterStartTime = nil
             hoverLeaveStartTime = nil
             return
@@ -193,7 +207,7 @@ public final class TriggerManager {
                 hoverEnterStartTime = nil
             }
         } else {
-            let inMenuBar = sb.isCursorInAnyMenuBarStrip(mouseLoc)
+            let inMenuBar = sb.isCursorInAnyMenuBarStrip(mouseLoc, verticalGrace: 10)
             if inMenuBar {
                 cursorVisitedMenuBarSinceExpand = true
                 hoverLeaveStartTime = nil
@@ -231,10 +245,10 @@ public final class TriggerManager {
     }
 
     private func handleGlobalClick() {
-        guard let sb = statusBar, sb.isAnyExpanded else { return }
+        guard let sb = target, sb.isAnyExpanded else { return }
 
         let mouseLoc = NSEvent.mouseLocation
-        if sb.isCursorInAnyMenuBarStrip(mouseLoc) {
+        if sb.isCursorInAnyMenuBarStrip(mouseLoc, verticalGrace: 10) {
             // 用户正在点击某个折叠区图标的下拉菜单，暂停移出即收起
             cursorVisitedMenuBarSinceExpand = true
             clickedInsideMenuBarSinceExpand = true
@@ -256,12 +270,12 @@ public final class TriggerManager {
         let timer = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
             Task { @MainActor in
                 guard let self,
-                      let sb = self.statusBar,
+                      let sb = self.target,
                       sb.isAnyExpanded
                 else { return }
 
                 if NSEvent.pressedMouseButtons != 0 ||
-                   sb.isCursorInAnyMenuBarStrip(NSEvent.mouseLocation) {
+                   sb.isCursorInAnyMenuBarStrip(NSEvent.mouseLocation, verticalGrace: 10) {
                     self.scheduleAutoRehideIfNeeded()
                     return
                 }
