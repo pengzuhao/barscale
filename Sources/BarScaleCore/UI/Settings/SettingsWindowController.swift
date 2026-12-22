@@ -28,6 +28,7 @@ public final class SettingsViewModel: ObservableObject {
     public let spacing: MenuBarSpacingManager
     public let launchAtLogin: LaunchAtLoginManager
 
+    public var onToggleHidden: (() -> Void)?
     public var onToggleEditLayout: (() -> Void)?
     public var onResetDividers: (() -> Void)?
 
@@ -108,7 +109,9 @@ private struct SettingsRootView: View {
                     )
                 case .layout:
                     LayoutGuideTab(
+                        settings: viewModel.settings,
                         statusBar: viewModel.statusBar,
+                        onToggleHidden: { viewModel.onToggleHidden?() },
                         onToggleEditLayout: { viewModel.onToggleEditLayout?() },
                         onResetDividers: { viewModel.onResetDividers?() }
                     )
@@ -210,59 +213,88 @@ private struct GeneralSettingsTab: View {
     }
 }
 
-// MARK: - 2. 布局整理（零权限原生编辑模式）
+// MARK: - 2. 布局整理（一眼看懂的三步法）
 
 private struct LayoutGuideTab: View {
+    @ObservedObject var settings: SettingsStore
     @ObservedObject var statusBar: StatusBarController
+    let onToggleHidden: () -> Void
     let onToggleEditLayout: () -> Void
     let onResetDividers: () -> Void
 
     var body: some View {
         Form {
-            Section("零权限原生菜单栏布局整理") {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("无需授予任何系统隐私权限：开启「编辑布局模式」后，顶部菜单栏会亮出两个清晰的分隔符标记并暂停自动收起，按住 ⌘ 直接在顶部菜单栏拖动任意图标即可自由归类。")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(.secondary)
+            Section("3 步整理顶部菜单栏（完全不需要任何系统权限）") {
+                VStack(alignment: .leading, spacing: 14) {
+                    StepRow(
+                        number: "1",
+                        title: "点下方按钮，抬头看屏幕最顶部菜单栏",
+                        detail: "顶部菜单栏会出现明显的「◀ 拖到左边折叠 |」提示条。"
+                    )
+                    StepRow(
+                        number: "2",
+                        title: "按住键盘 ⌘ Command 键，拖动其他应用图标到「|」左侧",
+                        detail: "放到「|」左边的图标会被收起，留在「|」右边的图标始终显示（无需拖动 BarScale 自身按钮）。"
+                    )
+                    StepRow(
+                        number: "3",
+                        title: "点「完成并收起」即可生效",
+                        detail: "平时点击或鼠标悬停在菜单栏的「<」图标上，就能随时展开或收起。"
+                    )
 
-                    // 顶部菜单栏三区直观示意条
-                    HStack(spacing: 8) {
-                        ZoneBadge(title: "永久隐藏区", subtitle: "Option+点击展开", tint: .secondary)
-                        DividerPill(symbol: "eye.slash", label: "隐藏界线")
-                        ZoneBadge(title: "折叠区", subtitle: "点击 / Hover 展开", tint: .accentColor)
-                        DividerPill(symbol: "line.vertical", label: "折叠界线")
-                        DividerPill(symbol: "chevron.left", label: "主按钮")
-                        ZoneBadge(title: "常驻区", subtitle: "始终显示", tint: .green)
+                    // 模拟顶部菜单栏直观示意图
+                    HStack(spacing: 6) {
+                        Text("微信  KeyCastr  AlDente")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(RoundedRectangle(cornerRadius: 5).fill(Color.accentColor.opacity(0.12)))
+
+                        Text("◀ 拖到左边折叠 |")
+                            .font(.system(size: 11, weight: .semibold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(RoundedRectangle(cornerRadius: 5).fill(Color(nsColor: .controlBackgroundColor)))
+                            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.accentColor.opacity(0.5), lineWidth: 1))
+
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 11, weight: .bold))
+                            .padding(.horizontal, 5)
+
+                        Text("Wi-Fi  电量  时钟")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(RoundedRectangle(cornerRadius: 5).fill(Color.green.opacity(0.12)))
                     }
-                    .padding(10)
                     .frame(maxWidth: .infinity)
-                    .background(
-                        RoundedRectangle(cornerRadius: 9)
-                            .fill(Color.primary.opacity(0.04))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 9)
-                            .strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.75)
-                    )
+                    .padding(10)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.04)))
 
-                    HStack(spacing: 12) {
+                    HStack(spacing: 10) {
                         Button {
                             onToggleEditLayout()
                         } label: {
                             Label(
-                                statusBar.isEditLayoutMode ? "完成编辑并收起菜单栏" : "开启编辑布局模式（亮出分隔符）",
-                                systemImage: statusBar.isEditLayoutMode ? "checkmark.circle.fill" : "slider.horizontal.below.rectangle"
+                                statusBar.isEditLayoutMode ? "完成整理并收起" : "开始整理（在顶部菜单栏亮出界线）",
+                                systemImage: statusBar.isEditLayoutMode ? "checkmark.circle.fill" : "menubar.arrow.up.rectangle"
                             )
                         }
                         .buttonStyle(.borderedProminent)
 
-                        Button("重置分隔符默认顺序") {
+                        Button(statusBar.isAnyExpanded ? "测试收起" : "测试展开") {
+                            onToggleHidden()
+                        }
+
+                        Button("重置界线位置") {
                             onResetDividers()
                         }
                     }
 
                     if statusBar.isEditLayoutMode {
-                        Text("编辑模式已开启：请看屏幕顶部菜单栏，按住 ⌘ 将图标拖到「|」左侧放入折叠区，或拖到「禁止眼睛」左侧放入永久隐藏区；整理完点击上方按钮或主按钮即可收起。")
+                        Text("已亮出界线：现在请直接看屏幕最顶部的菜单栏，按住 ⌘ 把想收起的图标拖到「◀ 拖到左边折叠 |」左边即可。")
                             .font(.caption)
                             .foregroundStyle(Color.accentColor)
                     }
@@ -270,11 +302,9 @@ private struct LayoutGuideTab: View {
                 .padding(.vertical, 4)
             }
 
-            Section("小技巧") {
-                Label("图标过多被刘海遮挡时，可先切到左侧「间距压缩」选「紧凑」，系统菜单栏即可多容纳约 40% 的图标。", systemImage: "lightbulb")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Label("如果不小心按住 ⌘ 把 BarScale 自己的分隔符拖乱了，点击上方「重置分隔符默认顺序」即可一键恢复。", systemImage: "arrow.counterclockwise")
+            Section("进阶分区") {
+                Toggle("额外启用「永久隐藏区」（Option+点击才展开）", isOn: $settings.enableAlwaysHiddenSection)
+                Text("默认关闭，只需一条折叠线最省心；开启后顶部菜单栏会多一条「◀ 永久隐藏 |」界线，适合收纳几乎用不到的后台图标。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -283,52 +313,27 @@ private struct LayoutGuideTab: View {
     }
 }
 
-private struct ZoneBadge: View {
+private struct StepRow: View {
+    let number: String
     let title: String
-    let subtitle: String
-    let tint: Color
+    let detail: String
 
     var body: some View {
-        VStack(spacing: 2) {
-            Text(title)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(tint)
-            Text(subtitle)
-                .font(.system(size: 9.5))
-                .foregroundStyle(.secondary)
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .frame(maxWidth: .infinity)
-        .background(
-            RoundedRectangle(cornerRadius: 6)
-                .fill(tint.opacity(0.09))
-        )
-    }
-}
+        HStack(alignment: .top, spacing: 10) {
+            Text(number)
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 20, height: 20)
+                .background(Circle().fill(Color.accentColor))
 
-private struct DividerPill: View {
-    let symbol: String
-    let label: String
-
-    var body: some View {
-        VStack(spacing: 2) {
-            Image(systemName: symbol)
-                .font(.system(size: 11, weight: .semibold))
-            Text(label)
-                .font(.system(size: 9))
-                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 12.5, weight: .semibold))
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 4)
-        .background(
-            RoundedRectangle(cornerRadius: 5)
-                .fill(Color(nsColor: .controlBackgroundColor))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 5)
-                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.75)
-        )
     }
 }
 

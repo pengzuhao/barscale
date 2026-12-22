@@ -9,6 +9,7 @@ public final class SettingsStore: ObservableObject {
 
     private enum Keys {
         static let showInDock = "barscale.showInDock"
+        static let enableAlwaysHiddenSection = "barscale.enableAlwaysHiddenSection"
         static let expandTriggerMode = "barscale.expandTriggerMode"
         static let toggleIconStyle = "barscale.toggleIconStyle"
         static let hoverDelaySeconds = "barscale.hoverDelaySeconds"
@@ -25,6 +26,11 @@ public final class SettingsStore: ObservableObject {
     /// true = 前台模式（显示程序坞 Dock 图标）；false = 后台模式（隐藏程序坞图标，仅菜单栏常驻）
     @Published public var showInDock: Bool {
         didSet { defaults.set(showInDock, forKey: Keys.showInDock) }
+    }
+
+    /// 是否启用进阶「永久隐藏区」（默认关闭，日常只保留一条清晰折叠界线，上手零负担）
+    @Published public var enableAlwaysHiddenSection: Bool {
+        didSet { defaults.set(enableAlwaysHiddenSection, forKey: Keys.enableAlwaysHiddenSection) }
     }
 
     /// 折叠图标展开触发方式：仅点击 / 悬停 / 点击 + 悬停
@@ -79,6 +85,7 @@ public final class SettingsStore: ObservableObject {
         self.defaults = defaults
 
         self.showInDock = defaults.object(forKey: Keys.showInDock) as? Bool ?? true
+        self.enableAlwaysHiddenSection = defaults.object(forKey: Keys.enableAlwaysHiddenSection) as? Bool ?? false
 
         if let raw = defaults.string(forKey: Keys.expandTriggerMode),
            let mode = ExpandTriggerMode(rawValue: raw) {

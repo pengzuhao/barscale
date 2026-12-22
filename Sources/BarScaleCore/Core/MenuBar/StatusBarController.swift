@@ -2,14 +2,11 @@ import AppKit
 import Combine
 import Foundation
 
-/// 管理菜单栏上的 3 个原生 NSStatusItem（零系统权限，100% 原生 AppKit）：
-/// 从右到左依次为：toggleItem -> hiddenControlItem -> alwaysHiddenControlItem
+/// 管理菜单栏原生 NSStatusItem（零权限，默认 2 个直观控制项：主按钮 `<` + 折叠界线 `|`；可选开启第 3 个永久隐藏界线）
 @MainActor
 public final class StatusBarController: NSObject, ObservableObject {
     public static let collapsedSpacerLength: CGFloat = 10_000
-    public static let expandedHiddenSpacerLength: CGFloat = 1
-    public static let expandedAlwaysHiddenSpacerLength: CGFloat = 14
-    public static let editModeDividerLength: CGFloat = 22
+    public static let expandedDividerLength: CGFloat = 12
 
     public enum AutosaveName {
         public static let toggle = "BarScale.Toggle"
@@ -27,7 +24,7 @@ public final class StatusBarController: NSObject, ObservableObject {
 
     public private(set) var toggleItem: NSStatusItem!
     public private(set) var hiddenControlItem: NSStatusItem!
-    public private(set) var alwaysHiddenControlItem: NSStatusItem!
+    public private(set) var alwaysHiddenControlItem: NSStatusItem?
 
     public var onToggleHiddenRequested: (() -> Void)?
     public var onToggleAlwaysHiddenRequested: (() -> Void)?
@@ -50,47 +47,71 @@ public final class StatusBarController: NSObject, ObservableObject {
         applyCurrentLengths()
     }
 
-    /// 重置 3 个分隔符的保存位置并按标准顺序重建（解决误拖乱序问题）
+    /// 重置分隔符保存位置并按标准顺序重建，进入编辑模式方便立刻摆放
     public func resetControlItemPositions() {
         let defaults = UserDefaults.standard
         for name in [AutosaveName.toggle, AutosaveName.hiddenControl, AutosaveName.alwaysHiddenControl] {
             defaults.removeObject(forKey: "NSStatusItem Preferred Position \(name)")
         }
 
-        if let item = alwaysHiddenControlItem { NSStatusBar.system.removeStatusItem(item) }
+        if let item = alwaysHiddenControlItem {
+            NSStatusBar.system.removeStatusItem(item)
+            alwaysHiddenControlItem = nil
+        }
         if let item = hiddenControlItem { NSStatusBar.system.removeStatusItem(item) }
         if let item = toggleItem { NSStatusBar.system.removeStatusItem(item) }
 
         createStatusItems()
         isEditLayoutMode = true
         isHiddenExpanded = true
-        isAlwaysHiddenExpanded = true
+        isAlwaysHiddenExpanded = settings.enableAlwaysHiddenSection
         applyCurrentLengths()
         updateToggleIcon()
     }
 
     private func createStatusItems() {
-        // 依次创建可保证初始顺序从右到左：toggleItem -> hiddenControlItem -> alwaysHiddenControlItem
+        // 按顺序创建：右为 toggleItem，紧邻其左为 hiddenControlItem
         toggleItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        hiddenControlItem = NSStatusBar.system.statusItem(withLength: Self.expandedHiddenSpacerLength)
-        alwaysHiddenControlItem = NSStatusBar.system.statusItem(withLength: Self.expandedAlwaysHiddenSpacerLength)
+        hiddenControlItem = NSStatusBar.system.statusItem(withLength: Self.expandedDividerLength)
 
         toggleItem.autosaveName = AutosaveName.toggle
         hiddenControlItem.autosaveName = AutosaveName.hiddenControl
-        alwaysHiddenControlItem.autosaveName = AutosaveName.alwaysHiddenControl
 
         if let button = toggleItem.button {
             button.target = self
             button.action = #selector(handleToggleClick(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
-            button.toolTip = "BarScale：左键展开/收起，Option+左键切换永久隐藏区，右键打开菜单"
+            button.toolTip = "BarScale：左键展开/收起折叠区，右键打开菜单"
             installHoverTracker(on: button)
         }
 
-        configureSpacer(hiddenControlItem, editSymbol: "line.vertical", tooltip: "折叠区分隔符：按住 ⌘ 将图标拖到它左侧即可收进折叠区")
-        configureSpacer(alwaysHiddenControlItem, editSymbol: "eye.slash", tooltip: "永久隐藏分隔符：按住 ⌘ 将图标拖到它左侧即可永久隐藏")
+        configureDividerButton(
+            hiddenControlItem,
+            tooltip: "BarScale 折叠界线：按住 ⌘ 将想收起的图标拖到此界线左侧"
+        )
 
+        syncAlwaysHiddenItemPresence()
         updateToggleIcon()
+    }
+
+    private func syncAlwaysHiddenItemPresence() {
+        if settings.enableAlwaysHiddenSection {
+            if alwaysHiddenControlItem == nil {
+                let item = NSStatusBar.system.statusItem(withLength: Self.expandedDividerLength)
+                item.autosaveName = AutosaveName.alwaysHiddenControl
+                configureDividerButton(
+                    item,
+                    tooltip: "BarScale 永久隐藏界线：按住 ⌘ 将几乎不用的图标拖到此界线左侧"
+                )
+                alwaysHiddenControlItem = item
+            }
+        } else {
+            if let existing = alwaysHiddenControlItem {
+                NSStatusBar.system.removeStatusItem(existing)
+                alwaysHiddenControlItem = nil
+            }
+            isAlwaysHiddenExpanded = false
+        }
     }
 
     private func installHoverTracker(on button: NSStatusBarButton) {
@@ -107,16 +128,26 @@ public final class StatusBarController: NSObject, ObservableObject {
         hoverOverlayView = overlay
     }
 
-    private func configureSpacer(_ item: NSStatusItem, editSymbol: String, tooltip: String) {
+    private func configureDividerButton(_ item: NSStatusItem, tooltip: String) {
         guard let button = item.button else { return }
         button.isEnabled = false
-        button.title = ""
         button.toolTip = tooltip
-        let config = NSImage.SymbolConfiguration(pointSize: 11, weight: .medium)
-        let img = NSImage(systemSymbolName: editSymbol, accessibilityDescription: tooltip)?
-            .withSymbolConfiguration(config)
-        img?.isTemplate = true
-        button.image = img
+        button.imagePosition = .imageOnly
+        button.image = Self.makeVerticalDividerImage()
+        button.title = ""
+    }
+
+    /// 自绘高清晰度模板竖线（绝不依赖可能缺失的 SF Symbol，自动适配深浅色菜单栏）
+    private static func makeVerticalDividerImage() -> NSImage {
+        let size = NSSize(width: 8, height: 16)
+        let image = NSImage(size: size, flipped: false) { rect in
+            NSColor.labelColor.setFill()
+            let bar = NSRect(x: 3, y: 2, width: 2, height: rect.height - 4)
+            NSBezierPath(roundedRect: bar, xRadius: 1, yRadius: 1).fill()
+            return true
+        }
+        image.isTemplate = true
+        return image
     }
 
     private func bindSettings() {
@@ -126,18 +157,32 @@ public final class StatusBarController: NSObject, ObservableObject {
                 self?.updateToggleIcon()
             }
             .store(in: &cancellables)
+
+        settings.$enableAlwaysHiddenSection
+            .dropFirst()
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.syncAlwaysHiddenItemPresence()
+                self.applyCurrentLengths()
+            }
+            .store(in: &cancellables)
     }
 
     public func updateToggleIcon() {
         guard let button = toggleItem.button else { return }
         let symbol = isEditLayoutMode
-            ? "slider.horizontal.below.rectangle"
+            ? "checkmark.circle.fill"
             : settings.toggleIconStyle.symbolName(isExpanded: isAnyExpanded)
         let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
         let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "BarScale")?
             .withSymbolConfiguration(config)
         image?.isTemplate = true
         button.image = image
+        button.toolTip = isEditLayoutMode
+            ? "点击完成布局编辑并收起菜单栏"
+            : "BarScale：左键展开/收起折叠区，右键打开菜单"
     }
 
     public func setHiddenExpanded(_ expanded: Bool) {
@@ -151,6 +196,10 @@ public final class StatusBarController: NSObject, ObservableObject {
     }
 
     public func setAlwaysHiddenExpanded(_ expanded: Bool) {
+        guard settings.enableAlwaysHiddenSection else {
+            setHiddenExpanded(expanded)
+            return
+        }
         isEditLayoutMode = false
         isAlwaysHiddenExpanded = expanded
         if expanded {
@@ -164,7 +213,7 @@ public final class StatusBarController: NSObject, ObservableObject {
         isEditLayoutMode = enabled
         if enabled {
             isHiddenExpanded = true
-            isAlwaysHiddenExpanded = true
+            isAlwaysHiddenExpanded = settings.enableAlwaysHiddenSection
         } else {
             isHiddenExpanded = false
             isAlwaysHiddenExpanded = false
@@ -183,23 +232,45 @@ public final class StatusBarController: NSObject, ObservableObject {
 
     public func applyCurrentLengths() {
         if isEditLayoutMode {
-            hiddenControlItem.length = Self.editModeDividerLength
-            alwaysHiddenControlItem.length = Self.editModeDividerLength
-            hiddenControlItem.button?.alphaValue = 0.85
-            alwaysHiddenControlItem.button?.alphaValue = 0.85
+            // 编辑模式：直接在顶部菜单栏显示清晰文字标签，抬头一眼看懂往哪拖
+            hiddenControlItem.length = NSStatusItem.variableLength
+            if let btn = hiddenControlItem.button {
+                btn.image = nil
+                btn.title = " ◀ 拖到左边折叠 | "
+                btn.alphaValue = 1.0
+            }
+
+            if let alwaysItem = alwaysHiddenControlItem {
+                alwaysItem.length = NSStatusItem.variableLength
+                if let btn = alwaysItem.button {
+                    btn.image = nil
+                    btn.title = " ◀ 永久隐藏 | "
+                    btn.alphaValue = 1.0
+                }
+            }
             return
         }
 
+        // 非编辑模式：折叠时撑宽隐藏左侧图标；展开时显示克制的细竖线 `|`
+        if let btn = hiddenControlItem.button {
+            btn.title = ""
+            btn.image = Self.makeVerticalDividerImage()
+            btn.alphaValue = isHiddenExpanded ? 0.55 : 0.0
+        }
         hiddenControlItem.length = isHiddenExpanded
-            ? Self.expandedHiddenSpacerLength
+            ? Self.expandedDividerLength
             : Self.collapsedSpacerLength
 
-        alwaysHiddenControlItem.length = isAlwaysHiddenExpanded
-            ? Self.expandedAlwaysHiddenSpacerLength
-            : Self.collapsedSpacerLength
-
-        hiddenControlItem.button?.alphaValue = 0.0
-        alwaysHiddenControlItem.button?.alphaValue = isAlwaysHiddenExpanded ? 0.55 : 0.0
+        if let alwaysItem = alwaysHiddenControlItem {
+            if let btn = alwaysItem.button {
+                btn.title = ""
+                btn.image = Self.makeVerticalDividerImage()
+                btn.alphaValue = isAlwaysHiddenExpanded ? 0.55 : 0.0
+            }
+            alwaysItem.length = isAlwaysHiddenExpanded
+                ? Self.expandedDividerLength
+                : Self.collapsedSpacerLength
+        }
     }
 
     public var activeScreen: NSScreen {
@@ -222,7 +293,7 @@ public final class StatusBarController: NSObject, ObservableObject {
             return
         }
 
-        if event.modifierFlags.contains(.option) {
+        if event.modifierFlags.contains(.option), settings.enableAlwaysHiddenSection {
             onToggleAlwaysHiddenRequested?()
             return
         }
@@ -233,17 +304,19 @@ public final class StatusBarController: NSObject, ObservableObject {
     private func showContextMenu(relativeTo button: NSStatusBarButton) {
         let menu = NSMenu()
 
-        let toggleTitle = isAnyExpanded ? "收起菜单栏" : "展开折叠区"
+        let toggleTitle = isAnyExpanded ? "收起折叠区" : "展开折叠区"
         let toggleMenuItem = NSMenuItem(title: toggleTitle, action: #selector(menuToggleHidden), keyEquivalent: "")
         toggleMenuItem.target = self
         menu.addItem(toggleMenuItem)
 
-        let alwaysTitle = isAlwaysHiddenExpanded ? "隐藏永久隐藏区" : "显示永久隐藏区（Option+点击）"
-        let alwaysMenuItem = NSMenuItem(title: alwaysTitle, action: #selector(menuToggleAlwaysHidden), keyEquivalent: "")
-        alwaysMenuItem.target = self
-        menu.addItem(alwaysMenuItem)
+        if settings.enableAlwaysHiddenSection {
+            let alwaysTitle = isAlwaysHiddenExpanded ? "隐藏永久隐藏区" : "显示永久隐藏区（Option+点击）"
+            let alwaysMenuItem = NSMenuItem(title: alwaysTitle, action: #selector(menuToggleAlwaysHidden), keyEquivalent: "")
+            alwaysMenuItem.target = self
+            menu.addItem(alwaysMenuItem)
+        }
 
-        let editTitle = isEditLayoutMode ? "完成布局编辑（收起分隔符）" : "编辑布局模式（亮出分隔符 ⌘+拖拽）"
+        let editTitle = isEditLayoutMode ? "完成整理并收起" : "整理菜单栏图标（亮出「◀ 拖到左边折叠 |」）"
         let editMenuItem = NSMenuItem(title: editTitle, action: #selector(menuToggleEditLayout), keyEquivalent: "")
         editMenuItem.target = self
         menu.addItem(editMenuItem)
@@ -304,7 +377,7 @@ public final class StatusBarController: NSObject, ObservableObject {
     }
 }
 
-/// 零权限悬停监测覆盖层：使用原生 NSTrackingArea，完全不拦截点击，且无需任何系统辅助功能权限
+/// 零权限悬停监测覆盖层：使用原生 NSTrackingArea，穿透所有点击事件
 private final class ToggleHoverOverlayView: NSView {
     var onMouseEntered: (() -> Void)?
     var onMouseExited: (() -> Void)?
@@ -326,7 +399,6 @@ private final class ToggleHoverOverlayView: NSView {
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
-        // 穿透所有点击事件给底层的 NSStatusBarButton
         nil
     }
 

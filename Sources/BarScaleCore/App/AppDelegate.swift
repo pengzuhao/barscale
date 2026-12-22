@@ -152,6 +152,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
+        settingsVM.onToggleHidden = { [weak self] in
+            self?.toggleHiddenSection(viaHover: false)
+        }
+
         settingsVM.onToggleEditLayout = { [weak self] in
             self?.toggleEditLayoutMode()
         }
