@@ -66,6 +66,9 @@ public final class StatusBarController: NSObject, ObservableObject {
             button.target = self
             button.action = #selector(handleToggleClick(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+            // 不设置 NSStatusBarButton.toolTip：菜单栏动态展开/收起时系统会移动 NSStatusBarWindow，
+            // AppKit 的 NSToolTipManager 容易丢失 mouseExited 导致气泡卡死在屏幕中央。
+            button.toolTip = nil
         }
         updateToggleIcon()
     }
@@ -94,10 +97,6 @@ public final class StatusBarController: NSObject, ObservableObject {
             .withSymbolConfiguration(config)
         image?.isTemplate = true
         button.image = image
-
-        let hiddenCount = settings.bundleIdentifiers(in: .hidden).count
-        let alwaysCount = settings.bundleIdentifiers(in: .alwaysHidden).count
-        button.toolTip = "BarScale（折叠区 \(hiddenCount) · 永久隐藏 \(alwaysCount)）：点击/悬停展开，Option+点击查看永久隐藏，右键打开菜单"
     }
 
     public func setHiddenExpanded(_ expanded: Bool) {
