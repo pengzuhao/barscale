@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: BarScale Documentation & Quick Start
+    url: https://github.com/pengzuhao/barscale/blob/main/README.md
+    about: Read installation instructions, shortcuts, and permission setup.
+  - name: Technical Specification (SPEC.md)
+    url: https://github.com/pengzuhao/barscale/blob/main/docs/SPEC.md
+    about: Architecture, macOS 27 MenuBarAgent assertion model, and multi-display geometry details.
+  - name: Security Policy
+    url: https://github.com/pengzuhao/barscale/blob/main/SECURITY.md
+    about: Report security or privacy vulnerabilities privately via GitHub Security Advisories.

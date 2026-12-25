@@ -332,4 +332,169 @@ final class BarScaleTests: XCTestCase {
         trigger.evaluatePointerPosition(toggleCenter, now: t0.addingTimeInterval(7.0), pressedButtons: 0)
         XCTAssertEqual(expandCount, 1)
     }
+
+    // MARK: - Regression Tests for P0/P1 Audit Fixes
+
+    @MainActor
+    func testNativeAssertionEngineRetryAfterFailureAndStaleGenerationRace() {
+        final class FakeToken: NSObject {
+            let id: Int
+            init(id: Int) { self.id = id }
+        }
+
+        @MainActor
+        final class MockAssertionBackend: MenuBarAssertionBackend {
+            var isAvailable: Bool = true
+            var activations: [(bundles: [String], token: FakeToken, completion: @MainActor (AnyObject?, Error?) -> Void)] = []
+            var invalidatedIDs: [Int] = []
+            private var nextID = 1
+
+            func activate(allowedBundles: [String], completion: @escaping @MainActor (AnyObject?, Error?) -> Void) {
+                let token = FakeToken(id: nextID)
+                nextID += 1
+                activations.append((allowedBundles, token, completion))
+            }
+
+            func invalidate(_ token: AnyObject) {
+                if let fake = token as? FakeToken {
+                    invalidatedIDs.append(fake.id)
+                }
+            }
+        }
+
+        let backend = MockAssertionBackend()
+        let engine = NativeMenuBarAssertionEngine(backend: backend)
+
+        // 1. Positive: apply setA, complete it, duplicate apply is deduplicated.
+        engine.applyAllowedBundles(["com.barscale.app", "com.a.app"])
+        XCTAssertEqual(backend.activations.count, 1)
+        backend.activations[0].completion(backend.activations[0].token, nil)
+        engine.applyAllowedBundles(["com.barscale.app", "com.a.app"])
+        XCTAssertEqual(backend.activations.count, 1, "Identical bundle set must be deduplicated")
+
+        // 2. Negative/Edge: activation failure rolls back lastAppliedBundleSet so retry succeeds.
+        engine.applyAllowedBundles(["com.barscale.app"])
+        XCTAssertEqual(backend.activations.count, 2)
+        let failErr = NSError(domain: "test", code: 42)
+        backend.activations[1].completion(backend.activations[1].token, failErr)
+        XCTAssertEqual(backend.invalidatedIDs, [2], "Failed assertion token must be invalidated")
+
+        // Retry same set must NOT be skipped!
+        engine.applyAllowedBundles(["com.barscale.app"])
+        XCTAssertEqual(backend.activations.count, 3, "Retry after activation failure must not be skipped")
+        backend.activations[2].completion(backend.activations[2].token, nil)
+        XCTAssertEqual(backend.invalidatedIDs, [2, 1], "Previous active assertion 1 invalidated only after token 3 succeeds")
+
+        // 3. Negative/Edge: out-of-order stale generation & completion after restoreAll.
+        engine.applyAllowedBundles(["com.barscale.app", "com.b.app"]) // token 4 (gen N)
+        engine.applyAllowedBundles(["com.barscale.app", "com.c.app"]) // token 5 (gen N+1)
+        XCTAssertEqual(backend.activations.count, 5)
+        // Token 4 completes late after token 5 was already queued -> must invalidate token 4 without touching token 3.
+        backend.activations[3].completion(backend.activations[3].token, nil)
+        XCTAssertTrue(backend.invalidatedIDs.contains(4))
+
+        // restoreAll before token 5 completes -> invalidates token 3 now, and token 5 when it finishes late.
+        engine.restoreAll()
+        XCTAssertTrue(backend.invalidatedIDs.contains(3))
+        backend.activations[4].completion(backend.activations[4].token, nil)
+        XCTAssertTrue(backend.invalidatedIDs.contains(5), "In-flight assertion completing after restoreAll must be invalidated")
+
+        // 4. Negative: unavailable backend safely no-ops.
+        backend.isAvailable = false
+        engine.applyAllowedBundles(["com.barscale.app"])
+        XCTAssertEqual(backend.activations.count, 5)
+    }
+
+    @MainActor
+    func testTriggerManagerIdleHasZeroTimersAndHandlesNaNSettingsAndDoubleShutdown() {
+        final class MockPointerTarget: TriggerPointerTarget {
+            var isAnyExpanded: Bool = false
+            let toggleRect = NSRect(x: 1200, y: 948, width: 32, height: 34)
+            let stripRect = NSRect(x: 0, y: 938, width: 1512, height: 44)
+            func isCursorOverToggle(_ mouseLocation: NSPoint) -> Bool { toggleRect.contains(mouseLocation) }
+            func isCursorInAnyMenuBarStrip(_ mouseLocation: NSPoint, verticalGrace: CGFloat) -> Bool { stripRect.contains(mouseLocation) }
+        }
+
+        let suiteName = "com.barscale.tests.idle.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        // Poison defaults with NaN / Infinity / negative values before init.
+        defaults.set(Double.nan, forKey: "barscale.hoverDelaySeconds")
+        defaults.set(Double.infinity, forKey: "barscale.hoverLeaveHideDelaySeconds")
+        defaults.set(-50.0, forKey: "barscale.autoRehideDelaySeconds")
+
+        let store = SettingsStore(defaults: defaults)
+        XCTAssertEqual(store.hoverDelaySeconds, 0.15, accuracy: 0.001)
+        XCTAssertEqual(store.hoverLeaveHideDelaySeconds, 0.45, accuracy: 0.001)
+        XCTAssertEqual(store.autoRehideDelaySeconds, 1.5, accuracy: 0.001)
+
+        // Mutating with NaN/Infinity also clamps safely.
+        store.hoverDelaySeconds = .infinity
+        XCTAssertEqual(store.hoverDelaySeconds, 0.15, accuracy: 0.001)
+        store.autoRehideDelaySeconds = 999.0
+        XCTAssertEqual(store.autoRehideDelaySeconds, 60.0, accuracy: 0.001)
+
+        let target = MockPointerTarget()
+        let trigger = TriggerManager(settings: store, statusBar: target, installEventMonitors: false)
+        // Collapsed idle state must NOT run any polling timer.
+        XCTAssertFalse(trigger.isHoverPollTimerActive)
+
+        // Double shutdown must be completely safe and idempotent.
+        trigger.shutdown()
+        trigger.shutdown()
+        XCTAssertFalse(trigger.isHoverPollTimerActive)
+    }
+
+    func testProjectedToggleHitRectsNegativeOriginDisplayAndInvalidStaleFrames() {
+        let leftMonitor = (
+            frame: NSRect(x: -1920, y: 0, width: 1920, height: 1080),
+            visibleFrame: NSRect(x: -1920, y: 0, width: 1920, height: 1055)
+        )
+        let primary = (
+            frame: NSRect(x: 0, y: 0, width: 1512, height: 982),
+            visibleFrame: NSRect(x: 0, y: 0, width: 1512, height: 945)
+        )
+        let toggleOnPrimary = NSRect(x: 1200, y: 945, width: 28, height: 37)
+
+        // Positive: negative-origin monitor gets a valid hit rect clamped inside [-1920, 0].
+        let rects = StatusBarController.projectedToggleHitRects(
+            toggleFrame: toggleOnPrimary,
+            hostScreenFrame: primary.frame,
+            allScreens: [leftMonitor, primary],
+            horizontalPadding: 8
+        )
+        XCTAssertEqual(rects.count, 2)
+        XCTAssertGreaterThanOrEqual(rects[0].minX, -1920)
+        XCTAssertLessThanOrEqual(rects[0].maxX, 0)
+        XCTAssertTrue(rects[0].contains(NSPoint(x: -1920 + (1920 - 284 - 14), y: 1065)))
+
+        // Negative: stale toggleFrame completely outside hostScreenFrame returns empty instead of off-screen rects.
+        let staleToggle = NSRect(x: 4000, y: 945, width: 28, height: 37)
+        let staleRects = StatusBarController.projectedToggleHitRects(
+            toggleFrame: staleToggle,
+            hostScreenFrame: primary.frame,
+            allScreens: [leftMonitor, primary]
+        )
+        XCTAssertTrue(staleRects.isEmpty)
+    }
+
+    @MainActor
+    func testSpacingManagerPartialPaddingOnlyConfigAndBundleIDValidation() {
+        let spacing = MenuBarSpacingManager()
+        spacing.applyLoadedConfiguration(MenuBarSpacingConfiguration(itemSpacing: nil, selectionPadding: 6))
+        XCTAssertFalse(spacing.isUsingSystemDefault, "Padding-only override must not be reported as system default")
+        XCTAssertEqual(spacing.paddingValue, 6, accuracy: 0.001)
+
+        spacing.applyLoadedConfiguration(.systemDefault)
+        XCTAssertTrue(spacing.isUsingSystemDefault)
+
+        // Bundle ID validation for tccutil safety.
+        XCTAssertTrue(PermissionManager.isValidBundleIdentifier("com.barscale.app"))
+        XCTAssertTrue(PermissionManager.isValidBundleIdentifier("io.example.my-app_1"))
+        XCTAssertFalse(PermissionManager.isValidBundleIdentifier(""))
+        XCTAssertFalse(PermissionManager.isValidBundleIdentifier("-reset"))
+        XCTAssertFalse(PermissionManager.isValidBundleIdentifier("com.barscale.app;rm -rf /"))
+        XCTAssertFalse(PermissionManager.isValidBundleIdentifier(String(repeating: "a", count: 256)))
+    }
 }

@@ -18,7 +18,9 @@ public final class MenuBarAppDiscovery: ObservableObject {
     private let permissions: PermissionManager
     private var launchObserver: NSObjectProtocol?
     private var terminateObserver: NSObjectProtocol?
+    private var pendingLaunchScanTask: Task<Void, Never>?
     private var iconCache: [String: NSImage] = [:]
+    private static let maxCachedIcons = 128
 
     /// 永不纳入用户隐藏列表的核心系统/自身进程
     private static let excludedBundleIDs: Set<String> = [
@@ -50,6 +52,8 @@ public final class MenuBarAppDiscovery: ObservableObject {
     }
 
     public func shutdown() {
+        pendingLaunchScanTask?.cancel()
+        pendingLaunchScanTask = nil
         if let obs = launchObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(obs)
             launchObserver = nil
@@ -58,11 +62,15 @@ public final class MenuBarAppDiscovery: ObservableObject {
             NSWorkspace.shared.notificationCenter.removeObserver(obs)
             terminateObserver = nil
         }
+        onAppsChanged = nil
     }
 
     public func icon(for entry: MenuBarAppEntry) -> NSImage {
         if let cached = iconCache[entry.bundleIdentifier] {
             return cached
+        }
+        if iconCache.count >= Self.maxCachedIcons {
+            iconCache.removeAll(keepingCapacity: true)
         }
         let image: NSImage
         if entry.bundleIdentifier == "com.apple.TextInputMenuAgent" {
@@ -119,8 +127,8 @@ public final class MenuBarAppDiscovery: ObservableObject {
             if let regPos = registryResult.preferredPositions[bid] {
                 order = regPos
             } else if let axX = axPositions[bid] {
-                // AX x 越小越靠左，转换成与 preferredPosition 同向（越大越靠左）
-                order = max(0, 4000 - axX)
+                // AX x 越小越靠左，转换成与 preferredPosition 同向（越大越靠左），兼容超宽/多屏高坐标
+                order = max(0, 100_000 - axX)
             } else {
                 order = 900
             }
@@ -186,10 +194,15 @@ public final class MenuBarAppDiscovery: ObservableObject {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in
-                // 新启动的应用通常在 0.8s 内注册完 NSStatusItem
-                try? await Task.sleep(for: .milliseconds(800))
-                self?.scanNow()
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.pendingLaunchScanTask?.cancel()
+                self.pendingLaunchScanTask = Task { @MainActor [weak self] in
+                    // 新启动的应用通常在 0.8s 内注册完 NSStatusItem（合并短时间内的批量启动）
+                    try? await Task.sleep(for: .milliseconds(800))
+                    guard !Task.isCancelled else { return }
+                    self?.scanNow()
+                }
             }
         }
 
@@ -219,9 +232,14 @@ public final class MenuBarAppDiscovery: ObservableObject {
             else { continue }
 
             let appAX = AXUIElementCreateApplication(app.processIdentifier)
+            // 防止卡死/无响应的第三方应用阻塞主线程 IPC（默认超时 6 秒）
+            AXUIElementSetMessagingTimeout(appAX, 0.15)
             var extrasRef: CFTypeRef?
             let status = AXUIElementCopyAttributeValue(appAX, kAXExtrasMenuBarAttribute as CFString, &extrasRef)
-            guard status == .success, let extrasRef else { continue }
+            guard status == .success,
+                  let extrasRef,
+                  CFGetTypeID(extrasRef) == AXUIElementGetTypeID()
+            else { continue }
             let extrasBar = extrasRef as! AXUIElement
 
             var childrenRef: CFTypeRef?
@@ -230,19 +248,26 @@ public final class MenuBarAppDiscovery: ObservableObject {
                 continue
             }
 
-            var minX: Double = 9999
+            var minX: Double?
             for child in children {
                 var posRef: CFTypeRef?
                 if AXUIElementCopyAttributeValue(child, kAXPositionAttribute as CFString, &posRef) == .success,
                    let posRef,
                    CFGetTypeID(posRef) == AXValueGetTypeID() {
+                    let axVal = posRef as! AXValue
                     var pt = CGPoint.zero
-                    if AXValueGetValue(posRef as! AXValue, .cgPoint, &pt) {
-                        minX = min(minX, Double(pt.x))
+                    if AXValueGetType(axVal) == .cgPoint, AXValueGetValue(axVal, .cgPoint, &pt), pt.x.isFinite {
+                        let xVal = Double(pt.x)
+                        minX = minX.map { min($0, xVal) } ?? xVal
                     }
                 }
             }
-            result[bid] = minX
+            if let minX {
+                result[bid] = minX
+            } else {
+                // 存在菜单栏子项但未上报有效坐标时仍记录发现（使用温和默认值）
+                result[bid] = 99_100
+            }
         }
         return result
     }

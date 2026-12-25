@@ -19,7 +19,7 @@ public final class StatusBarController: NSObject, ObservableObject {
         isHiddenExpanded || isAlwaysHiddenExpanded
     }
 
-    public private(set) var toggleItem: NSStatusItem!
+    public private(set) var toggleItem: NSStatusItem?
 
     public var onToggleHiddenRequested: (() -> Void)?
     public var onToggleAlwaysHiddenRequested: (() -> Void)?
@@ -45,6 +45,7 @@ public final class StatusBarController: NSObject, ObservableObject {
     }
 
     public func shutdown() {
+        cancellables.removeAll()
         assertionEngine.restoreAll()
         if let item = toggleItem {
             NSStatusBar.system.removeStatusItem(item)
@@ -58,11 +59,11 @@ public final class StatusBarController: NSObject, ObservableObject {
             UserDefaults.standard.set(Self.defaultTogglePreferredPosition, forKey: posKey)
         }
 
-        toggleItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        toggleItem.autosaveName = Self.toggleAutosaveName
-        toggleItem.isVisible = true
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        item.autosaveName = Self.toggleAutosaveName
+        item.isVisible = true
 
-        if let button = toggleItem.button {
+        if let button = item.button {
             button.target = self
             button.action = #selector(handleToggleClick(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -70,6 +71,7 @@ public final class StatusBarController: NSObject, ObservableObject {
             // AppKit 的 NSToolTipManager 容易丢失 mouseExited 导致气泡卡死在屏幕中央。
             button.toolTip = nil
         }
+        toggleItem = item
         updateToggleIcon()
     }
 
@@ -184,15 +186,18 @@ public final class StatusBarController: NSObject, ObservableObject {
     // MARK: - 多屏精准坐标与 Hover 命中检测
 
     public func toggleHitRectsOnAllScreens(horizontalPadding: CGFloat = 8) -> [NSRect] {
-        guard let win = toggleItem?.button?.window,
-              let hostScreen = win.screen ?? NSScreen.main ?? NSScreen.screens.first
-        else {
+        guard let win = toggleItem?.button?.window else {
+            return []
+        }
+        let screens = NSScreen.screens
+        let containingScreen = screens.first { $0.frame.intersects(win.frame) }
+        guard let hostScreen = containingScreen ?? win.screen ?? NSScreen.main ?? screens.first else {
             return []
         }
         return Self.projectedToggleHitRects(
             toggleFrame: win.frame,
             hostScreenFrame: hostScreen.frame,
-            allScreens: NSScreen.screens.map { ($0.frame, $0.visibleFrame) },
+            allScreens: screens.map { ($0.frame, $0.visibleFrame) },
             horizontalPadding: horizontalPadding
         )
     }
@@ -204,16 +209,26 @@ public final class StatusBarController: NSObject, ObservableObject {
         horizontalPadding: CGFloat = 8
     ) -> [NSRect] {
         guard toggleFrame.width > 0, hostScreenFrame.width > 0 else { return [] }
-        let rightOffset = hostScreenFrame.maxX - toggleFrame.maxX
         let width = max(22, toggleFrame.width)
+        let rawRightOffset = hostScreenFrame.maxX - toggleFrame.maxX
+        guard rawRightOffset.isFinite, rawRightOffset >= -width, rawRightOffset <= hostScreenFrame.width else {
+            return []
+        }
+        let rightOffset = max(0, rawRightOffset)
+        let safePadding = max(0, horizontalPadding.isFinite ? horizontalPadding : 8)
 
-        return allScreens.map { screen in
+        return allScreens.compactMap { screen in
+            guard screen.frame.width > 0, screen.frame.height > 0 else { return nil }
             let mbh = menuBarHeight(frame: screen.frame, visibleFrame: screen.visibleFrame)
-            let x = screen.frame.maxX - rightOffset - width - horizontalPadding
+            let hitWidth = width + safePadding * 2
+            let rawX = screen.frame.maxX - rightOffset - width - safePadding
+            let minX = screen.frame.minX
+            let maxX = max(minX, screen.frame.maxX - hitWidth)
+            let clampedX = min(max(rawX, minX), maxX)
             return NSRect(
-                x: x,
+                x: clampedX,
                 y: screen.frame.maxY - mbh - 2,
-                width: width + horizontalPadding * 2,
+                width: hitWidth,
                 height: mbh + 2
             )
         }
@@ -258,7 +273,7 @@ public final class StatusBarController: NSObject, ObservableObject {
             return
         }
 
-        if event.type == .rightMouseUp {
+        if event.type == .rightMouseUp || event.modifierFlags.contains(.control) {
             showContextMenu(relativeTo: sender)
             return
         }
@@ -337,6 +352,7 @@ public final class StatusBarController: NSObject, ObservableObject {
         quitItem.target = self
         menu.addItem(quitItem)
 
+        guard let toggleItem else { return }
         toggleItem.menu = menu
         button.performClick(nil)
         toggleItem.menu = nil

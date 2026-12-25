@@ -1,0 +1,65 @@
+name: Bug Report
+description: Report a bug in BarScale (hiding engine, app discovery, multi-display hover, hotkeys, or spacing)
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! Please provide your macOS version and display setup so we can reproduce it quickly.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: A clear, concise description of the bug and what you expected instead.
+      placeholder: e.g., Hovering over `<` on my external 4K monitor does not expand the Hidden section...
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Exact steps to trigger the issue.
+      value: |
+        1. Open BarScale and configure...
+        2. Trigger via (Hover / Click / Option+Click / Hotkey)...
+        3. Observe...
+    validations:
+      required: true
+
+  - type: input
+    id: macos-version
+    attributes:
+      label: macOS Version & Architecture
+      description: Check Apple Menu -> About This Mac (note that native MenuBarAgent hiding requires macOS 27+).
+      placeholder: e.g., macOS 27.0 (Apple Silicon M3 Pro)
+    validations:
+      required: true
+
+  - type: input
+    id: barscale-version
+    attributes:
+      label: BarScale Version
+      description: Release tag or git commit SHA.
+      placeholder: e.g., v0.1.0 or built from main
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: environment
+    attributes:
+      label: Permissions & Setup
+      options:
+        - label: Full Disk Access granted
+        - label: Accessibility / Device Control & Data Access granted
+        - label: Native MenuBarAgent engine shows "Ready" in Permissions tab
+        - label: Multi-display setup (built-in notched screen + external monitor)
+        - label: Dock icon hidden (background `.accessory` mode)
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: Affected Apps / Logs / Screenshots
+      description: Mention any specific menu bar apps (or Electron Helper apps) involved, or attach screenshots/logs.

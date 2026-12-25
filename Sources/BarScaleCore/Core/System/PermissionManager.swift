@@ -73,41 +73,76 @@ public final class PermissionManager: ObservableObject {
         refresh()
     }
 
-    /// 彻底清除旧版本残余的 TCC 辅助功能缓存（cdhash 不匹配根源），再重新拉起授权弹窗
-    public func resetAndRequestAccessibilityAuthorization() {
-        let bundleID = Bundle.main.bundleIdentifier ?? "com.barscale.app"
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
-        process.arguments = ["reset", "Accessibility", bundleID]
-        do {
-            try process.run()
-            process.waitUntilExit()
-            lastActionMessage = process.terminationStatus == 0
-                ? "已清除旧版授权缓存，请在系统设置中重新打开 BarScale 开关。"
-                : "清除旧授权返回状态 \(process.terminationStatus)，请手动在系统设置中删除并重新添加 BarScale。"
-        } catch {
-            lastActionMessage = "执行 tccutil 失败：\(error.localizedDescription)"
-        }
-        requestAccessibilityAuthorization()
+    /// 校验传递给 `/usr/bin/tccutil` 的 Bundle ID，防止异常字符或 `-` 参数注入
+    nonisolated public static func isValidBundleIdentifier(_ bundleID: String) -> Bool {
+        guard !bundleID.isEmpty, bundleID.count <= 255, !bundleID.hasPrefix("-") else { return false }
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
+        return bundleID.unicodeScalars.allSatisfy { allowed.contains($0) }
     }
 
-    /// 彻底清除旧版本残余的完全磁盘访问权限 TCC 缓存，再打开系统设置重新开启
+    /// 彻底清除旧版本残余的 TCC 辅助功能缓存（cdhash 不匹配根源），再重新拉起授权弹窗（异步执行，不阻塞主线程）
+    public func resetAndRequestAccessibilityAuthorization() {
+        let bundleID = Bundle.main.bundleIdentifier ?? "com.barscale.app"
+        guard Self.isValidBundleIdentifier(bundleID) else {
+            lastActionMessage = "无效的 Bundle Identifier，已跳过 tccutil 重置。"
+            requestAccessibilityAuthorization()
+            return
+        }
+        Task { @MainActor [weak self] in
+            let outcome = await Self.runTCCReset(service: "Accessibility", bundleID: bundleID)
+            guard let self else { return }
+            switch outcome {
+            case .success(let status):
+                self.lastActionMessage = status == 0
+                    ? "已清除旧版授权缓存，请在系统设置中重新打开 BarScale 开关。"
+                    : "清除旧授权返回状态 \(status)，请手动在系统设置中删除并重新添加 BarScale。"
+            case .failure(let error):
+                self.lastActionMessage = "执行 tccutil 失败：\(error.localizedDescription)"
+            }
+            self.requestAccessibilityAuthorization()
+        }
+    }
+
+    /// 彻底清除旧版本残余的完全磁盘访问权限 TCC 缓存，再打开系统设置重新开启（异步执行，不阻塞主线程）
     public func resetAndOpenFullDiskAccessSettings() {
         let bundleID = Bundle.main.bundleIdentifier ?? "com.barscale.app"
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
-        process.arguments = ["reset", "SystemPolicyAllFiles", bundleID]
-        do {
-            try process.run()
-            process.waitUntilExit()
-            lastActionMessage = process.terminationStatus == 0
-                ? "已清除旧版完全磁盘访问缓存，请在系统设置中重新添加或打开 BarScale（本次采用固定 Bundle ID 签名，后续升级不再失效）。"
-                : "清除返回状态 \(process.terminationStatus)，请在「完全磁盘访问权限」列表中选中 BarScale 点「-」删除后重新添加。"
-        } catch {
-            lastActionMessage = "执行 tccutil 失败：\(error.localizedDescription)"
+        guard Self.isValidBundleIdentifier(bundleID) else {
+            lastActionMessage = "无效的 Bundle Identifier，已跳过 tccutil 重置。"
+            openFullDiskAccessSettings()
+            refresh()
+            return
         }
-        openFullDiskAccessSettings()
-        refresh()
+        Task { @MainActor [weak self] in
+            let outcome = await Self.runTCCReset(service: "SystemPolicyAllFiles", bundleID: bundleID)
+            guard let self else { return }
+            switch outcome {
+            case .success(let status):
+                self.lastActionMessage = status == 0
+                    ? "已清除旧版完全磁盘访问缓存，请在系统设置中重新添加或打开 BarScale（本次采用固定 Bundle ID 签名，后续升级不再失效）。"
+                    : "清除返回状态 \(status)，请在「完全磁盘访问权限」列表中选中 BarScale 点「-」删除后重新添加。"
+            case .failure(let error):
+                self.lastActionMessage = "执行 tccutil 失败：\(error.localizedDescription)"
+            }
+            self.openFullDiskAccessSettings()
+            self.refresh()
+        }
+    }
+
+    nonisolated private static func runTCCReset(service: String, bundleID: String) async -> Result<Int32, Error> {
+        await Task.detached(priority: .userInitiated) {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+            process.arguments = ["reset", service, bundleID]
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            do {
+                try process.run()
+                process.waitUntilExit()
+                return .success(process.terminationStatus)
+            } catch {
+                return .failure(error)
+            }
+        }.value
     }
 
     public func openAccessibilitySettings() {

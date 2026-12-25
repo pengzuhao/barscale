@@ -35,7 +35,10 @@ public final class MenuBarSpacingManager: ObservableObject {
     }
 
     public func reloadFromSystem() {
-        let current = Self.readCurrentConfiguration()
+        applyLoadedConfiguration(Self.readCurrentConfiguration())
+    }
+
+    public func applyLoadedConfiguration(_ current: MenuBarSpacingConfiguration) {
         if let spacing = current.itemSpacing, let padding = current.selectionPadding {
             spacingValue = Double(Self.clampSpacing(spacing))
             paddingValue = Double(Self.clampPadding(padding))
@@ -43,6 +46,10 @@ public final class MenuBarSpacingManager: ObservableObject {
         } else if let spacing = current.itemSpacing {
             spacingValue = Double(Self.clampSpacing(spacing))
             paddingValue = Double(Self.clampPadding(max(2, spacing - 2)))
+            isUsingSystemDefault = false
+        } else if let padding = current.selectionPadding {
+            spacingValue = 12
+            paddingValue = Double(Self.clampPadding(padding))
             isUsingSystemDefault = false
         } else {
             spacingValue = 12
@@ -54,9 +61,11 @@ public final class MenuBarSpacingManager: ObservableObject {
     public func applyCurrentValues() {
         let spacing = Self.clampSpacing(Int(spacingValue.rounded()))
         let padding = Self.clampPadding(Int(paddingValue.rounded()))
-        Self.writeConfiguration(MenuBarSpacingConfiguration(itemSpacing: spacing, selectionPadding: padding))
+        let synced = Self.writeConfiguration(MenuBarSpacingConfiguration(itemSpacing: spacing, selectionPadding: padding))
         isUsingSystemDefault = false
-        statusMessage = "已写入间距=\(spacing)pt、内边距=\(padding)pt。点击下方「刷新系统菜单栏」可对系统图标立即生效，第三方应用重开后生效。"
+        statusMessage = synced
+            ? "已写入间距=\(spacing)pt、内边距=\(padding)pt。点击下方「刷新系统菜单栏」可对系统图标立即生效，第三方应用重开后生效。"
+            : "已写入间距=\(spacing)pt、内边距=\(padding)pt（CFPreferences 同步返回 false，请稍后重试）。"
     }
 
     public func applyPreset(_ preset: MenuBarSpacingConfiguration) {
@@ -101,27 +110,26 @@ public final class MenuBarSpacingManager: ObservableObject {
     }
 
     public static func readCurrentConfiguration() -> MenuBarSpacingConfiguration {
-        let spacing = CFPreferencesCopyValue(
-            spacingKey,
-            kCFPreferencesAnyApplication,
-            kCFPreferencesCurrentUser,
-            kCFPreferencesCurrentHost
-        ) as? NSNumber
-
-        let padding = CFPreferencesCopyValue(
-            paddingKey,
-            kCFPreferencesAnyApplication,
-            kCFPreferencesCurrentUser,
-            kCFPreferencesCurrentHost
-        ) as? NSNumber
+        func readInt(_ key: CFString) -> Int? {
+            guard let raw = CFPreferencesCopyValue(
+                key,
+                kCFPreferencesAnyApplication,
+                kCFPreferencesCurrentUser,
+                kCFPreferencesCurrentHost
+            ) else { return nil }
+            if let num = raw as? NSNumber { return num.intValue }
+            if let str = raw as? String { return Int(str) }
+            return nil
+        }
 
         return MenuBarSpacingConfiguration(
-            itemSpacing: spacing?.intValue,
-            selectionPadding: padding?.intValue
+            itemSpacing: readInt(spacingKey),
+            selectionPadding: readInt(paddingKey)
         )
     }
 
-    public static func writeConfiguration(_ config: MenuBarSpacingConfiguration) {
+    @discardableResult
+    public static func writeConfiguration(_ config: MenuBarSpacingConfiguration) -> Bool {
         let spacingCF: CFPropertyList? = config.itemSpacing.map { NSNumber(value: clampSpacing($0)) }
         let paddingCF: CFPropertyList? = config.selectionPadding.map { NSNumber(value: clampPadding($0)) }
 
@@ -139,7 +147,7 @@ public final class MenuBarSpacingManager: ObservableObject {
             kCFPreferencesCurrentUser,
             kCFPreferencesCurrentHost
         )
-        CFPreferencesSynchronize(
+        return CFPreferencesSynchronize(
             kCFPreferencesAnyApplication,
             kCFPreferencesCurrentUser,
             kCFPreferencesCurrentHost

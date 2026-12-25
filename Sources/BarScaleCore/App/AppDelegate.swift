@@ -78,6 +78,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
+        cancellables.removeAll()
+        permissions.stopLiveMonitoring()
         triggerManager?.shutdown()
         hotkeyManager?.shutdown()
         discovery?.shutdown()

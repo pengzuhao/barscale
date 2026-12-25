@@ -14,32 +14,46 @@ public final class HotkeyManager {
     private static let signature: OSType = 0x4253_434C // 'BSCL'
 
     private let settings: SettingsStore
-    private var hotKeyRefs: [BarScaleHotkeyAction: EventHotKeyRef] = [:]
-    private var eventHandlerRef: EventHandlerRef?
+    private nonisolated(unsafe) var hotKeyRefs: [BarScaleHotkeyAction: EventHotKeyRef] = [:]
+    private nonisolated(unsafe) var eventHandlerRef: EventHandlerRef?
     private var cancellables: Set<AnyCancellable> = []
 
     public var onActionTriggered: ((BarScaleHotkeyAction) -> Void)?
+    public private(set) var isHandlerInstalled: Bool = false
 
     public init(settings: SettingsStore) {
         self.settings = settings
-        installCarbonHandler()
-        reloadAllHotkeys()
+        if installCarbonHandler() {
+            reloadAllHotkeys()
+        }
         bindSettings()
     }
 
+    deinit {
+        for (_, ref) in hotKeyRefs {
+            UnregisterEventHotKey(ref)
+        }
+        if let handler = eventHandlerRef {
+            RemoveEventHandler(handler)
+        }
+    }
+
     public func shutdown() {
+        cancellables.removeAll()
+        onActionTriggered = nil
         unregisterAll()
         if let handler = eventHandlerRef {
             RemoveEventHandler(handler)
             eventHandlerRef = nil
         }
+        isHandlerInstalled = false
     }
 
     private func bindSettings() {
         Publishers.Merge3(
-            settings.$toggleHiddenHotkey.map { _ in () },
-            settings.$toggleAlwaysHiddenHotkey.map { _ in () },
-            settings.$openMainWindowHotkey.map { _ in () }
+            settings.$toggleHiddenHotkey.dropFirst().map { _ in () },
+            settings.$toggleAlwaysHiddenHotkey.dropFirst().map { _ in () },
+            settings.$openMainWindowHotkey.dropFirst().map { _ in () }
         )
         .debounce(for: .milliseconds(100), scheduler: RunLoop.main)
         .sink { [weak self] _ in
@@ -49,6 +63,7 @@ public final class HotkeyManager {
     }
 
     public func reloadAllHotkeys() {
+        guard isHandlerInstalled else { return }
         unregisterAll()
         register(action: .toggleHidden, binding: settings.toggleHiddenHotkey)
         register(action: .toggleAlwaysHidden, binding: settings.toggleAlwaysHiddenHotkey)
@@ -80,7 +95,8 @@ public final class HotkeyManager {
         hotKeyRefs.removeAll()
     }
 
-    private func installCarbonHandler() {
+    @discardableResult
+    private func installCarbonHandler() -> Bool {
         var eventSpec = EventTypeSpec(
             eventClass: OSType(kEventClassKeyboard),
             eventKind: UInt32(kEventHotKeyPressed)
@@ -107,13 +123,13 @@ public final class HotkeyManager {
             }
 
             let manager = Unmanaged<HotkeyManager>.fromOpaque(userData).takeUnretainedValue()
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 manager.onActionTriggered?(action)
             }
             return noErr
         }
 
-        InstallEventHandler(
+        let status = InstallEventHandler(
             GetApplicationEventTarget(),
             callback,
             1,
@@ -121,5 +137,7 @@ public final class HotkeyManager {
             selfPtr,
             &eventHandlerRef
         )
+        isHandlerInstalled = (status == noErr && eventHandlerRef != nil)
+        return isHandlerInstalled
     }
 }

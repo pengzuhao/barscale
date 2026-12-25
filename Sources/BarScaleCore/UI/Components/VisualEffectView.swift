@@ -89,6 +89,8 @@ private struct KeyCaptureRepresentable: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: KeyCaptureView, context: Context) {
+        nsView.onCapture = onCapture
+        nsView.onCancel = { isRecording = false }
         nsView.isRecording = isRecording
         if isRecording {
             nsView.window?.makeFirstResponder(nsView)
@@ -102,6 +104,14 @@ private final class KeyCaptureView: NSView {
     var onCancel: (() -> Void)?
 
     override var acceptsFirstResponder: Bool { isRecording }
+
+    override func resignFirstResponder() -> Bool {
+        if isRecording {
+            isRecording = false
+            onCancel?()
+        }
+        return super.resignFirstResponder()
+    }
 
     override func keyDown(with event: NSEvent) {
         guard isRecording else {

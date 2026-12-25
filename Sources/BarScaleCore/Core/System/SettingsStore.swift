@@ -38,11 +38,25 @@ public final class SettingsStore: ObservableObject {
     }
 
     @Published public var hoverDelaySeconds: Double {
-        didSet { defaults.set(hoverDelaySeconds, forKey: Keys.hoverDelaySeconds) }
+        didSet {
+            let clamped = Self.clampHoverDelay(hoverDelaySeconds)
+            if hoverDelaySeconds != clamped {
+                hoverDelaySeconds = clamped
+                return
+            }
+            defaults.set(clamped, forKey: Keys.hoverDelaySeconds)
+        }
     }
 
     @Published public var hoverLeaveHideDelaySeconds: Double {
-        didSet { defaults.set(hoverLeaveHideDelaySeconds, forKey: Keys.hoverLeaveHideDelaySeconds) }
+        didSet {
+            let clamped = Self.clampHoverLeaveDelay(hoverLeaveHideDelaySeconds)
+            if hoverLeaveHideDelaySeconds != clamped {
+                hoverLeaveHideDelaySeconds = clamped
+                return
+            }
+            defaults.set(clamped, forKey: Keys.hoverLeaveHideDelaySeconds)
+        }
     }
 
     @Published public var autoRehideEnabled: Bool {
@@ -50,7 +64,14 @@ public final class SettingsStore: ObservableObject {
     }
 
     @Published public var autoRehideDelaySeconds: Double {
-        didSet { defaults.set(autoRehideDelaySeconds, forKey: Keys.autoRehideDelaySeconds) }
+        didSet {
+            let clamped = Self.clampAutoRehideDelay(autoRehideDelaySeconds)
+            if autoRehideDelaySeconds != clamped {
+                autoRehideDelaySeconds = clamped
+                return
+            }
+            defaults.set(clamped, forKey: Keys.autoRehideDelaySeconds)
+        }
     }
 
     @Published public var rehideOnOutsideClick: Bool {
@@ -100,10 +121,10 @@ public final class SettingsStore: ObservableObject {
             self.toggleIconStyle = .chevron
         }
 
-        self.hoverDelaySeconds = defaults.object(forKey: Keys.hoverDelaySeconds) as? Double ?? 0.15
-        self.hoverLeaveHideDelaySeconds = defaults.object(forKey: Keys.hoverLeaveHideDelaySeconds) as? Double ?? 0.45
+        self.hoverDelaySeconds = Self.clampHoverDelay(defaults.object(forKey: Keys.hoverDelaySeconds) as? Double ?? 0.15)
+        self.hoverLeaveHideDelaySeconds = Self.clampHoverLeaveDelay(defaults.object(forKey: Keys.hoverLeaveHideDelaySeconds) as? Double ?? 0.45)
         self.autoRehideEnabled = defaults.object(forKey: Keys.autoRehideEnabled) as? Bool ?? true
-        self.autoRehideDelaySeconds = defaults.object(forKey: Keys.autoRehideDelaySeconds) as? Double ?? 6.0
+        self.autoRehideDelaySeconds = Self.clampAutoRehideDelay(defaults.object(forKey: Keys.autoRehideDelaySeconds) as? Double ?? 6.0)
         self.rehideOnOutsideClick = defaults.object(forKey: Keys.rehideOnOutsideClick) as? Bool ?? true
         self.rehideOnAppSwitch = defaults.object(forKey: Keys.rehideOnAppSwitch) as? Bool ?? true
 
@@ -115,6 +136,21 @@ public final class SettingsStore: ObservableObject {
             ?? HotkeyBinding(keyCode: 11, carbonModifiers: 0x0B00, isEnabled: true)
         self.openMainWindowHotkey = Self.loadCodable(forKey: Keys.openMainWindowHotkey, in: defaults)
             ?? HotkeyBinding(keyCode: 14, carbonModifiers: 0x0300, isEnabled: false)
+    }
+
+    nonisolated public static func clampHoverDelay(_ value: Double) -> Double {
+        guard value.isFinite else { return 0.15 }
+        return min(max(value, 0.05), 2.0)
+    }
+
+    nonisolated public static func clampHoverLeaveDelay(_ value: Double) -> Double {
+        guard value.isFinite else { return 0.45 }
+        return min(max(value, 0.15), 5.0)
+    }
+
+    nonisolated public static func clampAutoRehideDelay(_ value: Double) -> Double {
+        guard value.isFinite else { return 6.0 }
+        return min(max(value, 1.5), 60.0)
     }
 
     public func section(for bundleIdentifier: String) -> MenuBarSection {

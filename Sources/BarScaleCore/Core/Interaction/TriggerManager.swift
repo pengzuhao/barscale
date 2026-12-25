@@ -27,6 +27,7 @@ extension StatusBarController: TriggerPointerTarget {}
 public final class TriggerManager {
     private let settings: SettingsStore
     private weak var target: TriggerPointerTarget?
+    private let installEventMonitors: Bool
 
     public var onHoverExpandTriggered: (() -> Void)?
     public var onAutoRehideTriggered: (() -> Void)?
@@ -46,9 +47,15 @@ public final class TriggerManager {
     private var clickedInsideMenuBarSinceExpand: Bool = false
     private var cancellables: Set<AnyCancellable> = []
 
+    /// 供单元测试与能耗审计检查：折叠空闲态下应为 `false`（零定时器唤醒）
+    public var isHoverPollTimerActive: Bool {
+        hoverPollTimer != nil
+    }
+
     public init(settings: SettingsStore, statusBar: TriggerPointerTarget, installEventMonitors: Bool = true) {
         self.settings = settings
         self.target = statusBar
+        self.installEventMonitors = installEventMonitors
 
         if installEventMonitors {
             setupMonitors()
@@ -58,14 +65,30 @@ public final class TriggerManager {
     }
 
     public func shutdown() {
+        cancellables.removeAll()
+        onHoverExpandTriggered = nil
+        onAutoRehideTriggered = nil
         stopHoverWatcher()
         cancelRehideTimer()
-        if let m = globalMouseMoveMonitor { NSEvent.removeMonitor(m) }
-        if let m = localMouseMoveMonitor { NSEvent.removeMonitor(m) }
-        if let m = globalClickMonitor { NSEvent.removeMonitor(m) }
-        if let m = localKeyMonitor { NSEvent.removeMonitor(m) }
+        if let m = globalMouseMoveMonitor {
+            NSEvent.removeMonitor(m)
+            globalMouseMoveMonitor = nil
+        }
+        if let m = localMouseMoveMonitor {
+            NSEvent.removeMonitor(m)
+            localMouseMoveMonitor = nil
+        }
+        if let m = globalClickMonitor {
+            NSEvent.removeMonitor(m)
+            globalClickMonitor = nil
+        }
+        if let m = localKeyMonitor {
+            NSEvent.removeMonitor(m)
+            localKeyMonitor = nil
+        }
         if let obs = workspaceObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(obs)
+            workspaceObserver = nil
         }
     }
 
@@ -91,6 +114,7 @@ public final class TriggerManager {
 
     private func bindSettings(installTimers: Bool) {
         settings.$expandTriggerMode
+            .dropFirst()
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 self?.hoverEnterStartTime = nil
@@ -100,6 +124,21 @@ public final class TriggerManager {
                 }
             }
             .store(in: &cancellables)
+
+        Publishers.Merge(
+            settings.$autoRehideEnabled.dropFirst().map { _ in () },
+            settings.$autoRehideDelaySeconds.dropFirst().map { _ in () }
+        )
+        .receive(on: RunLoop.main)
+        .sink { [weak self] _ in
+            guard let self else { return }
+            if self.target?.isAnyExpanded == true {
+                self.scheduleAutoRehideIfNeeded()
+            } else {
+                self.cancelRehideTimer()
+            }
+        }
+        .store(in: &cancellables)
     }
 
     private func setupMonitors() {
@@ -154,20 +193,34 @@ public final class TriggerManager {
         }
     }
 
+    /// 按需启停轻量悬停计时器：
+    /// 仅当存在进行中的悬停计时（光标停在 `<` 上或刚离开展开的菜单栏）或处于展开态需要监测菜单栏移出时才启动；
+    /// 折叠空闲时 0 定时器运行，避免 24/7 空转耗电。
     private func updateHoverWatcherLifecycle() {
-        let needsHoverTracking = settings.expandTriggerMode.supportsHover || currentExpandSource == .hover
-        if needsHoverTracking {
+        guard installEventMonitors else { return }
+
+        let isExpanded = target?.isAnyExpanded == true
+        let hasActiveHoverCountdown = (hoverEnterStartTime != nil) || (hoverLeaveStartTime != nil)
+        let needsExpandedLeaveTracking = isExpanded && (
+            currentExpandSource == .hover ||
+            (settings.expandTriggerMode == .hover && cursorVisitedMenuBarSinceExpand)
+        ) && !clickedInsideMenuBarSinceExpand
+
+        let needsTimer = hasActiveHoverCountdown || needsExpandedLeaveTracking
+        if needsTimer {
             if hoverPollTimer == nil {
                 let timer = Timer(timeInterval: 0.08, repeats: true) { [weak self] _ in
                     Task { @MainActor in
                         self?.evaluatePointerPosition(NSEvent.mouseLocation)
                     }
                 }
+                timer.tolerance = 0.03
                 RunLoop.main.add(timer, forMode: .common)
                 hoverPollTimer = timer
             }
         } else {
-            stopHoverWatcher()
+            hoverPollTimer?.invalidate()
+            hoverPollTimer = nil
         }
     }
 
@@ -185,18 +238,21 @@ public final class TriggerManager {
         if pressedButtons != 0 {
             hoverEnterStartTime = nil
             hoverLeaveStartTime = nil
+            updateHoverWatcherLifecycle()
             return
         }
 
         if !sb.isAnyExpanded {
             guard settings.expandTriggerMode.supportsHover else {
                 hoverEnterStartTime = nil
+                updateHoverWatcherLifecycle()
                 return
             }
 
             if sb.isCursorOverToggle(mouseLoc) {
+                let delay = SettingsStore.clampHoverDelay(settings.hoverDelaySeconds)
                 if let start = hoverEnterStartTime {
-                    if now.timeIntervalSince(start) >= max(0.05, settings.hoverDelaySeconds) {
+                    if now.timeIntervalSince(start) >= delay {
                         hoverEnterStartTime = nil
                         onHoverExpandTriggered?()
                     }
@@ -206,11 +262,13 @@ public final class TriggerManager {
             } else {
                 hoverEnterStartTime = nil
             }
+            updateHoverWatcherLifecycle()
         } else {
             let inMenuBar = sb.isCursorInAnyMenuBarStrip(mouseLoc, verticalGrace: 10)
             if inMenuBar {
                 cursorVisitedMenuBarSinceExpand = true
                 hoverLeaveStartTime = nil
+                updateHoverWatcherLifecycle()
                 return
             }
 
@@ -230,17 +288,20 @@ public final class TriggerManager {
 
             guard allowHoverLeaveCollapse && !clickedInsideMenuBarSinceExpand else {
                 hoverLeaveStartTime = nil
+                updateHoverWatcherLifecycle()
                 return
             }
 
+            let leaveDelay = SettingsStore.clampHoverLeaveDelay(settings.hoverLeaveHideDelaySeconds)
             if let leftSince = hoverLeaveStartTime {
-                if now.timeIntervalSince(leftSince) >= max(0.15, settings.hoverLeaveHideDelaySeconds) {
+                if now.timeIntervalSince(leftSince) >= leaveDelay {
                     hoverLeaveStartTime = nil
                     onAutoRehideTriggered?()
                 }
             } else {
                 hoverLeaveStartTime = now
             }
+            updateHoverWatcherLifecycle()
         }
     }
 
@@ -253,6 +314,7 @@ public final class TriggerManager {
             cursorVisitedMenuBarSinceExpand = true
             clickedInsideMenuBarSinceExpand = true
             hoverLeaveStartTime = nil
+            updateHoverWatcherLifecycle()
             scheduleAutoRehideIfNeeded()
             return
         }
@@ -266,7 +328,7 @@ public final class TriggerManager {
         cancelRehideTimer()
         guard settings.autoRehideEnabled else { return }
 
-        let delay = max(1.5, settings.autoRehideDelaySeconds)
+        let delay = SettingsStore.clampAutoRehideDelay(settings.autoRehideDelaySeconds)
         let timer = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
             Task { @MainActor in
                 guard let self,
@@ -283,6 +345,7 @@ public final class TriggerManager {
                 self.onAutoRehideTriggered?()
             }
         }
+        timer.tolerance = min(0.5, delay * 0.1)
         RunLoop.main.add(timer, forMode: .common)
         rehideTimer = timer
     }
